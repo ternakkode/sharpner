@@ -3,6 +3,7 @@ import type { Plugin, PreviewServer, ViteDevServer } from "vite";
 import type { SelectionContext } from "../../shared/agent";
 import { chatRequest, localRequest } from "../../shared/chat-schema";
 import type { z } from "zod";
+import { elementAnswer } from "./element";
 import { askAgent } from "./acp";
 import { designPrompt, readEdits } from "./edits";
 
@@ -41,6 +42,27 @@ function isLocalEditor(req: IncomingMessage) {
   );
 }
 
+function fromFile(req: IncomingMessage, fileId: string) {
+  return req.headers.referer?.split(/[?#]/)[0] === req.headers.origin + "/f/" + fileId;
+}
+
+async function readRequest(req: IncomingMessage) {
+  let json = "";
+
+  req.setEncoding("utf8");
+
+  for await (const chunk of req) {
+    json += chunk;
+
+    if (json.length > 16_384) throw new Error("Chat request too large.");
+  }
+
+  const input = chatRequest.safeParse(JSON.parse(json));
+  if (!input.success) throw new Error("Invalid chat request.");
+
+  return input.data;
+}
+
 async function handle(req: IncomingMessage, res: ServerResponse, running: Set<string>) {
   res.setHeader("Content-Type", "application/json");
   res.setHeader("Cache-Control", "no-store");
@@ -57,20 +79,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, running: Set<st
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]);
 
   try {
-    let json = "";
+    const { fileId, targets, element, ...turn } = await readRequest(req);
 
-    req.setEncoding("utf8");
+    if (element && !fromFile(req, fileId)) {
+      res.writeHead(403).end(JSON.stringify({ error: "Inspect requires the local file editor." }));
 
-    for await (const chunk of req) {
-      json += chunk;
-
-      if (json.length > 16_384) throw new Error("Chat request too large.");
+      return;
     }
 
-    const input = chatRequest.safeParse(JSON.parse(json));
-    if (!input.success) throw new Error("Invalid chat request.");
-
-    const { fileId, targets, ...turn } = input.data;
     const url = `http://127.0.0.1:${req.socket.localPort}/api/files/${fileId}/local-agent`;
 
     if (running.has(turn.threadId))
@@ -86,11 +102,17 @@ async function handle(req: IncomingMessage, res: ServerResponse, running: Set<st
         { action: "read", ...turn, targets },
         signal,
       );
-      const text = await askAgent(turn.provider, designPrompt(context), signal);
-      const answer = readEdits(context, text);
+      const ask = (prompt: string) => askAgent(turn.provider, prompt, signal);
+      const answer = element
+        ? await elementAnswer(context, element, ask)
+        : readEdits(context, await ask(designPrompt(context)));
 
       signal.throwIfAborted();
-      const result = await worker(url, { action: "apply", ...turn, targets, ...answer }, signal);
+      const result = await worker(
+        url,
+        { action: "apply", ...turn, targets, ...answer, visual: !!element?.patch },
+        signal,
+      );
 
       res.end(JSON.stringify(result));
     } finally {

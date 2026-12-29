@@ -62,6 +62,7 @@ type Props = {
   hideComponents?: boolean;
   /** The design this viewer is playing, owned by the editor so page and selection changes can end it. */
   interactionId?: string | null;
+  inspectingId?: string;
   onInteract?: (id: string | null) => void;
   commentMode?: boolean;
   /** Members switch between selecting and placing comments from the zoom notch's tools. Absent for link viewers. */
@@ -75,7 +76,7 @@ type Props = {
   draftComment?: CommentAnchor | null;
 };
 
-export function Canvas({ room, fileId, pageId, selection, selectionFocus, onSelect, onMarqueeSelection, readOnly = false, hideComponents = false, interactionId, onInteract, commentMode = false, onChat, chatOpen, onCommentMode, activeCommentId, commentFocus, onPlaceComment, onOpenComment, draftComment }: Props) {
+export function Canvas({ room, fileId, pageId, selection, selectionFocus, onSelect, onMarqueeSelection, readOnly = false, hideComponents = false, inspectingId, interactionId, onInteract, commentMode = false, onChat, chatOpen, onCommentMode, activeCommentId, commentFocus, onPlaceComment, onOpenComment, draftComment }: Props) {
   useSyncExternalStore(room.subscribe, room.getVersion);
   // Phones keep the zoom level and Fit in the bottom-right notch; the tools and steps need more room.
   const narrow = useMediaQuery("(max-width: 700px)");
@@ -327,9 +328,9 @@ export function Canvas({ room, fileId, pageId, selection, selectionFocus, onSele
   // Live previews split one animation budget, so more of them on screen cost the main thread no more.
   const animationShare = previewAnimationShare(liveIds.length);
   useEffect(() => {
-    room.needSources(liveIds);
+    room.needSources(inspectingId ? [...liveIds, inspectingId] : liveIds);
     return () => room.needSources([]);
-  }, [room, liveIds.join(",")]);
+  }, [room, inspectingId, liveIds.join(",")]);
   const design = room.design();
 
   // Paint the small frames onto the raster layer, in sync with the DOM layer's transform.
@@ -413,6 +414,7 @@ export function Canvas({ room, fileId, pageId, selection, selectionFocus, onSele
   useEffect(() => {
     const typing = (e: KeyboardEvent) => (e.target as HTMLElement).closest?.("input, textarea, [contenteditable=true]");
     const down = (e: KeyboardEvent) => {
+      if (inspectingId) return;
       // Input inside the played design never reaches here; Escape inside it is handled by its bridge.
       if (playingId) {
         const busy = typing(e) || (e.target as HTMLElement).closest?.("[role=dialog],[role=menu],[role=listbox]");

@@ -96,3 +96,12 @@ it("scopes context and submits only the requested source and agent reply", async
     expect.objectContaining({ revision: 3, summary: "Changed" }),
   );
 });
+
+it("attributes visual changes to Inspect only on the guarded agent route", async () => {
+  const visual = { ...write, visual: true };
+
+  expect((await request(visual, { ...headers, origin })).status).toBe(403);
+  expect(mocks.apply).not.toHaveBeenCalled();
+  expect((await request(visual)).status).toBe(200);
+  expect(mocks.apply.mock.calls[0][3]).toMatchObject({ name: "Inspect", agent: true });
+});

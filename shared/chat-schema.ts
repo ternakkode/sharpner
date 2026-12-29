@@ -11,7 +11,7 @@ const turn = z.object({
   provider: z.enum(["codex", "claude"]),
 });
 
-export const chatRequest = turn
+const request = turn
   .extend({
     fileId: z.uuid(),
     targets: z
@@ -20,6 +20,33 @@ export const chatRequest = turn
       .refine((items) => new Set(items.map((item) => item.id)).size === items.length),
   })
   .strict();
+
+export const elementPatch = z.strictObject({
+  text: z
+    .string()
+    .max(2000)
+    .refine((value) => !value.includes("\0"))
+    .optional(),
+  color: z
+    .string()
+    .regex(/^(?:#[a-fA-F0-9]{6}|--color-[\w-]+)$/)
+    .optional(),
+  padding: z
+    .union([z.int().min(0).max(128), z.string().regex(/^--spacing(?:-[\w-]+)?$/)])
+    .optional(),
+});
+
+const element = z.strictObject({
+  offset: z.int().nonnegative(),
+  tag: z.string().min(1).max(128),
+  patch: elementPatch.optional(),
+});
+
+export type ElementTarget = z.infer<typeof element>;
+export type ElementPatch = z.infer<typeof elementPatch>;
+export const chatRequest = request
+  .extend({ element: element.optional() })
+  .refine((turn) => !turn.element || turn.targets.length === 1);
 
 export const newFrame = z.object({
   name: z.string().trim().min(1).max(200),
@@ -33,9 +60,10 @@ export const newFrame = z.object({
 });
 
 export const localRequest = z.discriminatedUnion("action", [
-  chatRequest.omit({ fileId: true }).extend({ action: z.literal("read") }),
-  chatRequest.omit({ fileId: true }).extend({
+  request.omit({ fileId: true }).extend({ action: z.literal("read") }),
+  request.omit({ fileId: true }).extend({
     action: z.literal("apply"),
+    visual: z.boolean().optional(),
     summary: z.string().trim().min(1).max(4000),
     changes: z.array(target.extend({ source: z.string().min(1).max(1_000_000) })).max(maxTargets),
     frames: z.array(newFrame).max(6),
