@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "./toast";
-import { providers, hasSource, maxTargets, type Provider, type Target } from "../shared/agent";
+import {
+  providers,
+  hasSource,
+  maxTargets,
+  type Provider,
+  type Target,
+  type AgentSettings,
+  type ChatSettings,
+} from "../shared/agent";
 import { childrenOf } from "../shared/layout";
 import type { CanvasNode, CommentAnchor, Page } from "../shared/types";
 import { api } from "./api";
@@ -62,6 +70,7 @@ type ChatResult = {
   created: string[];
   summary: string;
   imagesSkipped?: boolean;
+  notice?: string;
   screenshot?: string;
   draft?: object;
 };
@@ -72,21 +81,33 @@ type Chat = {
   included: string[];
   include: (ids: string[]) => void;
   provider: Provider;
+  pendingProvider: Provider;
+  settings: AgentSettings;
+  configure: (settings: AgentSettings) => void;
   pending: string | null;
   failure: Failure | null;
   choose: (next: Provider) => void;
   run: (thread: Attempt, scope: Scope, signal?: AbortSignal) => Promise<string | undefined>;
   stop: () => void;
 };
-export function useChat(context: ChatContext | undefined, draft: string): Chat {
+export function useChat(
+  context: ChatContext | undefined,
+  draft: string,
+  saved?: ChatSettings,
+): Chat {
   const [references, setReferences] = useState<{ draft: string; ids: string[] }>({
     draft,
     ids: [],
   });
   const included = references.draft === draft ? references.ids : [];
-  const [provider, setProvider] = useState<Provider>(() =>
+  const [preferred, setPreferred] = useState<Provider>(() =>
     localStorage.getItem("sharpner:provider") === "claude" ? "claude" : "codex",
   );
+  const [choice, setChoice] = useState<{ draft: string; settings: ChatSettings }>();
+  const selected = choice?.draft === draft ? choice.settings : (saved ?? { provider: preferred });
+  const { provider } = selected;
+  const settings = selected[provider] ?? {};
+  const [pendingProvider, setPendingProvider] = useState<Provider>(provider);
   const [pending, setPending] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [inspection, setInspection] = useState<Inspection | null>(null);
@@ -105,6 +126,8 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
 
     request.current = controller;
     setReferences({ draft: id, ids: included });
+    setChoice({ draft: id, settings: selected });
+    setPendingProvider(provider);
     setPending(id);
     setFailure(null);
     const { fileId, page } = context;
@@ -120,11 +143,13 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
           revision,
           targets: scope.targets,
           provider,
+          ...settings,
           referenceIds: included,
         },
       });
 
       signal.throwIfAborted();
+      setChoice(undefined);
       setInspection({
         id,
         revision: revision + 1,
@@ -133,8 +158,7 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
       });
       setReferences({ draft: id, ids: [] });
 
-      if (result.imagesSkipped)
-        toast(`${providers[provider]} accepts text only. Screenshots were skipped.`);
+      showNotices(provider, result);
 
       if (
         result.created.length &&
@@ -159,16 +183,27 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
 
   return {
     provider,
+    pendingProvider,
+    settings,
+    configure: (next) => setChoice({ draft, settings: { ...selected, [provider]: next } }),
     included,
     include: (ids) => setReferences({ draft, ids }),
     pending,
     failure,
     inspection,
     choose: (next: Provider) => {
-      setProvider(next);
+      setChoice({ draft, settings: { ...selected, provider: next } });
+      setPreferred(next);
       localStorage.setItem("sharpner:provider", next);
     },
     run,
     stop: () => request.current?.abort(),
   };
+}
+
+function showNotices(provider: Provider, result: ChatResult) {
+  if (result.notice) toast(result.notice);
+
+  if (result.imagesSkipped)
+    toast(`${providers[provider]} accepts text only. Screenshots were skipped.`);
 }

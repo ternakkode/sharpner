@@ -2,11 +2,12 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin, PreviewServer, ViteDevServer } from "vite";
 import { checkEdits, type CheckContext } from "./check-edits";
 import { localFilePage } from "../../shared/references";
-import { chatRequest, localRequest } from "../../shared/chat-schema";
+import type { AgentBinding } from "../../shared/agent";
+import { chatRequest, localRequest, optionsRequest } from "../../shared/chat-schema";
 import type { z } from "zod";
 import { mobbin } from "./mobbin";
 import { voiceRelay } from "./voice";
-import { askAgent } from "./acp";
+import { agentOptions, withAgent } from "./acp";
 import { designPrompt, readEdits } from "./edits";
 
 export function localChat(): Plugin {
@@ -17,6 +18,7 @@ export function localChat(): Plugin {
     server.middlewares.use((req, res, next) => {
       if (
         req.url !== "/api/agent/chat" &&
+        req.url !== "/api/agent/options" &&
         req.url !== "/api/agent/mobbin" &&
         req.url !== "/api/agent/voice"
       )
@@ -87,49 +89,36 @@ async function handle(
       return;
     }
 
-    const { fileId, targets, referenceIds, ...turn } = readChat(req, json);
+    const request = readChat(req, json);
+    const { fileId, provider, model } = request;
     const url = `http://127.0.0.1:${req.socket.localPort}/api/files/${fileId}/local-agent`;
+    const key = "threadId" in request ? `${fileId}:${request.threadId}` : crypto.randomUUID();
 
-    if (running.has(turn.threadId))
-      throw new Error("This chat is busy. Wait for the current reply.");
+    if (running.has(key)) throw new Error("This chat is busy. Wait for the current reply.");
 
     if (running.size >= 4) throw new Error("All agents are busy. Try again shortly.");
 
-    running.add(turn.threadId);
+    running.add(key);
 
     try {
-      const { renderComponents, ...context } = await worker<CheckContext>(
-        url,
-        { action: "read", ...turn, targets, referenceIds },
-        signal,
-      );
-      const { text, imagesSkipped } = await askAgent(
-        turn.provider,
-        designPrompt(context),
-        signal,
-        context.references,
-      );
-      const edits = readEdits(context, text);
-      const { answer, screenshot, draft } = await checkEdits(
-        { ...context, renderComponents },
-        edits,
-        text,
-        turn.provider,
-        signal,
-      );
+      if (!("threadId" in request)) {
+        await worker(url, { action: "options" }, signal);
+        res.end(
+          JSON.stringify(
+            await agentOptions(
+              provider,
+              model,
+              AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+            ),
+          ),
+        );
 
-      signal.throwIfAborted();
-      const result = await worker<{ created: string[] }>(
-        url,
-        { action: "apply", ...turn, targets, ...answer, contextRevision: context.contextRevision },
-        signal,
-      );
+        return;
+      }
 
-      res.end(
-        JSON.stringify({ ...result, summary: answer.summary, screenshot, draft, imagesSkipped }),
-      );
+      res.end(JSON.stringify(await runTurn(url, request, signal)));
     } finally {
-      running.delete(turn.threadId);
+      running.delete(key);
     }
   } catch (error) {
     const message = signal.aborted
@@ -140,6 +129,52 @@ async function handle(
 
     if (!res.destroyed) res.writeHead(400).end(JSON.stringify({ error: message }));
   }
+}
+
+type ChatRequest = z.infer<typeof chatRequest>;
+
+async function runTurn(url: string, request: ChatRequest, signal: AbortSignal) {
+  const { fileId, targets, referenceIds, ...turn } = request;
+  const { renderComponents, binding, ...context } = await worker<
+    CheckContext & { binding?: AgentBinding }
+  >(url, { action: "read", ...turn, targets, referenceIds }, signal);
+  const prompt = designPrompt(context);
+  const session = await withAgent({ ...turn, fileId, binding }, signal, async (ask) => {
+    const { text, imagesSkipped } = await ask(prompt, context.references);
+    const checked = await checkEdits(
+      { ...context, renderComponents },
+      readEdits(context, text),
+      text,
+      ask,
+      signal,
+    );
+
+    return { ...checked, imagesSkipped };
+  });
+  const { answer, screenshot, draft, imagesSkipped } = session.result;
+
+  signal.throwIfAborted();
+  const result = await worker<{ created: string[] }>(
+    url,
+    {
+      action: "apply",
+      ...turn,
+      targets,
+      ...answer,
+      contextRevision: context.contextRevision,
+      binding: draft ? undefined : session.binding,
+    },
+    signal,
+  );
+
+  return {
+    created: result.created,
+    summary: answer.summary,
+    screenshot,
+    draft,
+    imagesSkipped,
+    notice: session.notice,
+  };
 }
 
 async function worker<T>(
@@ -175,13 +210,17 @@ async function readBody(req: IncomingMessage) {
   return json;
 }
 
-function readChat(req: IncomingMessage, json: string) {
-  const input = chatRequest.safeParse(JSON.parse(json));
+function readChat(
+  req: IncomingMessage,
+  json: string,
+): ChatRequest | z.infer<typeof optionsRequest> {
+  const schema = req.url === "/api/agent/options" ? optionsRequest : chatRequest;
+  const input = schema.safeParse(JSON.parse(json));
   if (!input.success) throw new Error("Invalid chat request.");
 
-  const { referenceIds, fileId } = input.data;
+  const { fileId } = input.data;
 
-  if (referenceIds?.length && !localFilePage(req.headers.origin!, req.headers.referer, fileId))
+  if (!localFilePage(req.headers.origin!, req.headers.referer, fileId))
     throw new Error("Open this file in local Chat.");
 
   return input.data;

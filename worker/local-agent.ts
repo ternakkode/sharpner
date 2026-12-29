@@ -1,7 +1,7 @@
 import { Hono, type HonoRequest } from "hono";
 import { providers } from "../shared/agent";
 import { localRequest } from "../shared/chat-schema";
-import type { Op } from "../shared/types";
+import type { CommentDetail, Op } from "../shared/types";
 import { fileFor, room } from "./data";
 import { MEMBER } from "./member";
 import { selectedReferences } from "./references";
@@ -35,7 +35,10 @@ localAgent.post("/files/:id/local-agent", async (c) => {
   if (!input.success) return c.json({ error: "Invalid agent request" }, 400);
 
   const body = input.data;
-  const { threadId, revision, pageId } = body;
+
+  if (body.action === "options") return c.json({});
+
+  const { threadId, revision, pageId, provider, model, effort } = body;
   const stub = room(c.env, file.id);
 
   if (body.action === "apply") {
@@ -70,6 +73,7 @@ localAgent.post("/files/:id/local-agent", async (c) => {
       threadId,
       revision,
       pageId,
+      agent: { provider, model, effort, binding: body.binding },
       targets: body.targets,
       summary: body.summary,
       contextRevision: body.contextRevision,
@@ -90,21 +94,21 @@ localAgent.post("/files/:id/local-agent", async (c) => {
     return c.json({ error: "This conversation changed. Send a new message to continue." }, 409);
   }
 
+  const references = await selectedReferences(c.env.DB, file.id, body.referenceIds);
+  const { context, renderComponents } = await stub.chatContext(
+    { pageId, targets: body.targets, ...history(thread) },
+    true,
+  );
+  const binding = await stub.takeChatBinding(threadId, revision, provider);
+
+  return c.json({ ...context, references, renderComponents, binding });
+});
+
+function history(thread: CommentDetail) {
   const messages = thread.messages
     .slice(-16)
     .map((m) => ({ author: m.author.agent ? "agent" : "member", body: m.body }));
   const pin = thread.anchor.unpinned ? undefined : { x: thread.anchor.x, y: thread.anchor.y };
 
-  const references = await selectedReferences(c.env.DB, file.id, body.referenceIds);
-  const { context, renderComponents } = await stub.chatContext(
-    {
-      pageId,
-      targets: body.targets,
-      messages,
-      pin,
-    },
-    true,
-  );
-
-  return c.json({ ...context, references, renderComponents });
-});
+  return { messages, pin };
+}

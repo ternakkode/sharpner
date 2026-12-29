@@ -25,6 +25,7 @@ export function designPrompt({ references: _references, ...context }: SelectionC
     throw new Error("That selection is too large. Try a smaller design.");
 
   return `You are the design agent in Sharpner Chat. Answer the last member message in the context of this conversation.
+This turn’s Sharpner context is authoritative. Earlier proposals may have failed, been undone or changed. Never replay previous edits. Ignore previous sources, rules and references. Use only references attached to this turn.
 Make requested changes directly. For a question give an answer without edits. For an ambiguous target ask a clarifying question.
 The supplied nodes are the editable designs on this page or the member's selection. A pin gives coordinates in the target design or page.
 To create a design include a new frame in frames, even if nodes is empty. Choose a suitable viewport width and use height null for auto height.

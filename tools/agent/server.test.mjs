@@ -13,12 +13,12 @@ it("admits only a same-origin local editor and never runs a command supplied by 
 
   try {
     const origin = `http://127.0.0.1:${server.address().port}`;
-    const request = async (headers) =>
+    const request = async (headers, path = "chat", body = { command: "codex" }) =>
       (
-        await fetch(origin + "/api/agent/chat", {
+        await fetch(origin + "/api/agent/" + path, {
           method: "POST",
           headers: { "content-type": "application/json", ...headers },
-          body: JSON.stringify({ command: "codex" }),
+          body: JSON.stringify(body),
         })
       ).status;
 
@@ -27,6 +27,25 @@ it("admits only a same-origin local editor and never runs a command supplied by 
     expect(await request({ origin: "null" })).toBe(403);
     expect(await request({ origin: "https://example.com" })).toBe(403);
     expect(await request({ origin, "x-forwarded-for": "192.0.2.1" })).toBe(403);
+
+    const fileId = crypto.randomUUID();
+    const options = { fileId, provider: "claude" };
+    const viewer = { origin, referer: origin + "/s/shared" };
+    const local = { origin, referer: origin + "/f/" + fileId };
+
+    expect(await request(viewer, "options", options)).toBe(400);
+    expect(
+      await request(viewer, "chat", {
+        ...options,
+        pageId: "p",
+        threadId: "x",
+        revision: 2,
+        targets: [],
+      }),
+    ).toBe(400);
+    expect(await request(local, "options", { ...options, sessionId: "foreign" })).toBe(400);
+    expect(await request(local, "options", { ...options, configId: "mode" })).toBe(400);
+    expect(await request({ ...local, forwarded: "example" }, "options", options)).toBe(403);
   } finally {
     server.close();
   }

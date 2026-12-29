@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { designPrompt } from "./edits";
-import { askAgent } from "./acp";
+import { withAgent } from "./acp";
 
 // Run a synthetic ACP peer on stdio. Neither CLI sees a request or a credential.
 vi.mock("node:child_process", async (original) => {
@@ -63,7 +63,11 @@ it.each(["codex", "claude"])(
 
       expect(design).not.toContain(item.image);
       expect(design).not.toContain(item.notes);
-      const result = await askAgent(provider, design, AbortSignal.timeout(3000), [item]);
+      const { result } = await withAgent(
+        { provider, fileId: "file", threadId: "test", revision: 1 },
+        AbortSignal.timeout(3000),
+        (ask) => ask(design, [item]),
+      );
       const [prompt, guidance, data, ...images] = JSON.parse(result.text);
 
       expect(prompt).toEqual({ type: "text", text: design });

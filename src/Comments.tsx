@@ -15,6 +15,7 @@ import { providers, type Provider } from "../shared/agent";
 import { References } from "./references/References";
 import { MemoryControl } from "./Memory";
 import { chatScope, useChat, type ChatContext } from "./chat";
+import { ChatOptions } from "./ChatOptions";
 import { Voice, type VoiceTurn } from "./Voice";
 import { Textarea } from "@/components/ui/textarea";
 
@@ -42,8 +43,11 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
   const openCount = threads.filter((t) => t.resolvedAt === null).length;
   const online = room.status === "open";
   // One new comment is drafted at a time. Placing it again moves it, so its text stays with it.
-  const draftKey = chat ? `new:${chat.page.id}` : "new";
-  const agent = useChat(chat, active?.id ?? draftKey);
+  const draftKey = chat ? `new:${chat.fileId}:${chat.page.id}:${newConversation}` : "new";
+  const currentDetail = detail?.id === active?.id ? detail : null;
+  const lastAgent = !active?.chat && currentDetail?.messages.findLast(m => m.author.agent)?.author.name;
+  const legacy = lastAgent === providers.claude ? "claude" : lastAgent === providers.codex ? "codex" : undefined;
+  const agent = useChat(chat, active?.id ?? draftKey, active?.chat ?? (legacy && { provider: legacy }));
   const composer = (key: string) => ({ body: drafts[key] ?? "", members, onBodyChange: (body: string) => setDrafts((previous) => {
     const next = { ...previous };
     if (body) next[key] = body; else delete next[key];
@@ -111,7 +115,7 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
     const replies = detail.messages.length - 1;
     const ok = await askConfirm({
       title: `Delete ${chat ? "chat" : "comment"} #${thread.number}?`, confirm: chat ? "Delete chat" : "Delete comment", danger: true,
-      message: `${replies > 0 ? `Its ${replies === 1 ? "reply is" : `${replies} replies are`} deleted too, for everyone. ` : "It is removed for everyone. "}This can’t be undone.`,
+      message: `${replies > 0 ? `Its ${replies === 1 ? "reply is" : `${replies} replies are`} deleted too, for everyone. ` : "It is removed for everyone. "}This can’t be undone.${chat ? " The CLI may keep a local copy." : ""}`,
     });
     if (!ok) return;
     setBusy(true);
@@ -121,7 +125,8 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
   };
   const deleteReply = async (thread: CommentThread, messageId: string) => {
     if (busy || !online) return;
-    if (!await askConfirm({ title: "Delete reply?", message: "It is removed for everyone. This can’t be undone.", confirm: "Delete reply", danger: true })) return;
+
+    if (!await askConfirm({ title: "Delete reply?", message: chat ? "This removes the reply and disconnects both agent sessions. The CLI may keep a local copy." : "It is removed for everyone. This can’t be undone.", confirm: "Delete reply", danger: true })) return;
     setBusy(true);
     try {
       const next = await room.deleteReply(thread.id, messageId);
@@ -137,7 +142,6 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
     const node = anchor.nodeId ? room.nodes.get(anchor.nodeId) : undefined;
     return [room.pages.find((p) => p.id === anchor.pageId)?.name, node?.name ?? "Canvas"].filter(Boolean).join(" · ");
   };
-  const currentDetail = detail?.id === active?.id ? detail : null;
   const showHistory = !active && !draft && (!chat || history);
   const scope = open && chat && !showHistory ? chatScope(room, chat, active?.anchor ?? draft ?? undefined) : null;
   const showList = () => { setHistory(true); onCancelDraft(); onSelect(null); };
@@ -198,7 +202,7 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
 
   const chatBox = chat && scope && <div className="comment-reply chat-box">
     {agent.pending && <div className="chat-progress" role="status"><IconSparkles aria-hidden />
-      {providers[agent.provider]} {agent.pending === active?.id ? "is working…" : "is working in another chat…"}
+      {providers[agent.pendingProvider]} {agent.pending === active?.id ? "is working…" : "is working in another chat…"}
       <Button variant="secondary" size="sm" onClick={agent.stop}>Stop</Button>
     </div>}
     {failure && active && !agent.pending && <div className="chat-failure" role="alert">{failure.message}
@@ -214,17 +218,19 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
       <MemoryControl key={chat.fileId + chat.page.id} room={room} fileId={chat.fileId} pageId={chat.page.id}
         targets={scope.targets} message={composer(active ? `reply:${active.id}` : draftKey).body} />
       {agent.provider === "codex" && online && <Voice key={JSON.stringify([chat.fileId, chat.page.id, newConversation])}
-        thread={active?.id} target={JSON.stringify([draft, scope, agent.included])} disabled={disabled}
+        thread={active?.id} target={JSON.stringify([draft, scope, agent.included, agent.settings])} disabled={disabled}
         send={(text, turn) => send(text, [], turn)} />}
     </div>
-    {agent.included.length > 0 && <p className="mb-2 text-xs text-muted-foreground">{providers[agent.provider]} gets the selected notes and links. Screenshots are sent only if supported.</p>}
+    {agent.included.length > 0 && <p className="mb-2 text-xs text-muted-foreground">{providers[agent.provider]} gets the selected notes, links and supported screenshots. The CLI may retain them for later turns.</p>}
     <CommentComposer key={active?.id ?? draftKey} {...composer(active ? `reply:${active.id}` : draftKey)}
       label="Message" placeholder="Describe a change or ask a question…" submit="Send"
       disabled={disabled}
-      controls={<NativeSelect aria-label="Agent" value={agent.provider} disabled={saving || !!agent.pending}
+      controls={<><NativeSelect aria-label="Agent" value={agent.provider} disabled={saving || !!agent.pending}
         onChange={e => agent.choose(e.target.value as Provider)}>
         {Object.entries(providers).map(([id, name]) => <NativeSelectOption key={id} value={id}>{name}</NativeSelectOption>)}
-      </NativeSelect>}
+      </NativeSelect>
+      <ChatOptions key={agent.provider} fileId={chat.fileId} provider={agent.provider}
+        settings={agent.settings} change={agent.configure} disabled={saving || !!agent.pending} /></>}
       onSubmit={async (body, mentions) => { await send(body, mentions); }} />
   </div>;
 
@@ -246,7 +252,7 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
       <IconSparkles aria-hidden />
       <h3>{scope?.targets.length ? "What would you like to change?" : "What would you like to design?"}</h3>
       <p>{pinned ? "Describe what should change at the pin." : scope?.targets.length ? "Select a design to focus the chat, or work on the whole page." : "Describe a frame to create it here. Then keep refining it in this chat."}</p>
-      <p>Messages are shared in this file. Your agent receives recent messages, design source and file memory, and applies changes directly.</p>
+      <p>Messages are shared in this file. Your agent receives recent messages, design source and file memory, and applies changes directly. The CLI may keep drafts and references even after deletion.</p>
     </div> : draft && !active ? <div className="comment-draft">
       <p className="comment-location">{label(draft)}</p>
       <CommentComposer key={draftKey} {...composer(draftKey)} label="Your comment" placeholder="What could be better here?" submit="Post comment" disabled={!online} suggestionsBelow
@@ -304,7 +310,7 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
             <span className="comment-card-text">
               <span className="comment-card-top"><strong>{thread.firstMessage.author.name}</strong><span>#{thread.number}</span></span>
               <span className="comment-card-body"><MentionText body={thread.firstMessage.body} mentions={thread.firstMessage.mentions} userId={userId} /></span>
-              <span className="comment-card-meta">{label(thread.anchor)} · {timeAgo(thread.updatedAt)}{thread.messageCount > 1 && ` · ${thread.messageCount - 1} ${thread.messageCount === 2 ? "reply" : "replies"}`}</span>
+              <span className="comment-card-meta">{chat && thread.chat && `${providers[thread.chat.provider]} · `}{label(thread.anchor)} · {timeAgo(thread.updatedAt)}{thread.messageCount > 1 && ` · ${thread.messageCount - 1} ${thread.messageCount === 2 ? "reply" : "replies"}`}</span>
             </span>
           </button>
           <Button variant="ghost" size="icon-sm" className="comment-card-resolve" disabled={busy || !online}

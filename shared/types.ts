@@ -101,6 +101,7 @@ export type CommentAnchor = { pageId: string; nodeId: string | null; x: number; 
 export type CommentMessage = { id: string; author: Actor; body: string; createdAt: number; mentions?: Actor[] };
 /** Lightweight pin/list metadata. firstMessage.body is an excerpt; fetch the thread for full messages. */
 export type CommentThread = {
+  chat?: import("./agent").ChatSettings;
   id: string; number: number; anchor: CommentAnchor; firstMessage: CommentMessage; messageCount: number;
   createdAt: number; updatedAt: number; resolvedAt: number | null; resolvedBy: Actor | null; revision: number;
 };

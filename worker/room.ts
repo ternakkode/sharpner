@@ -1,4 +1,4 @@
-import { hasSource as isRendered, type AgentReply } from "../shared/agent";
+import { hasSource as isRendered, type AgentReply, type Provider } from "../shared/agent";
 import type { MemoryChange, MemorySnapshot } from "../shared/memory";
 import { changeMemory, readMemory, ruleReferences, type MemoryFile } from "./memory";
 import { chatContext, type ChatInput } from "./chat-context";
@@ -615,6 +615,10 @@ export class FileRoom extends DurableObject<Env> {
 
   comments(): CommentThread[] { return this.commentStore.list(); }
   comment(id: string): CommentDetail { return this.commentStore.get(id); }
+
+  takeChatBinding(id: string, revision: number, provider: Provider) {
+    return this.commentStore.takeBinding(id, revision, provider);
+  }
 
   createComment(fileId: string, anchor: CommentAnchor, body: string, by: Actor, mentions: Actor[] = []): CommentDetail {
     let thread!: CommentDetail;
