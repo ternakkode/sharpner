@@ -9,7 +9,7 @@ import {
   maxNotes,
   type Reference,
 } from "../shared/references";
-import { fileFor } from "./data";
+import { fileFor, room } from "./data";
 import { MEMBER } from "./member";
 
 export const references = new Hono<{ Bindings: Env }>();
@@ -82,10 +82,12 @@ references.post(
     }
 
     if (body.action === "delete") {
-      await db
-        .prepare("DELETE FROM ui_references WHERE file_id = ? AND id = ?")
+      const removed = await db
+        .prepare("DELETE FROM ui_references WHERE file_id = ? AND id = ? RETURNING id")
         .bind(id, body.id)
-        .run();
+        .first();
+
+      if (removed) await room(c.env, id).referenceRemoved();
 
       return c.body(null, 204);
     }

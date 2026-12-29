@@ -38,6 +38,7 @@ function fixture() {
   db.exec(`INSERT INTO files (id,workspace_id,name,created_by,created_at,updated_at) VALUES
           ('app','workspace','App','member',0,0), ('other','workspace','Other','member',0,0)`);
   const room = {
+    referenceRemoved: vi.fn(),
     pages: () => [{ id: "p", name: "Page" }],
     comment: () => ({ anchor: { pageId: "p" }, revision: 1, messages: [] }),
     chatContext: () => ({ context: { nodes: [] }, renderComponents: [] }),
@@ -83,11 +84,11 @@ function fixture() {
     );
   }
 
-  return { request, read };
+  return { request, read, room };
 }
 
 it("keeps examples in the file and only exposes selected references to a turn", async () => {
-  const { request, read } = fixture();
+  const { request, read, room } = fixture();
   const response = await request(add);
 
   expect(response.status).toBe(201);
@@ -104,6 +105,7 @@ it("keeps examples in the file and only exposes selected references to a turn", 
   await request(remove, "other");
   expect((await read([saved.id])).ok).toBe(true);
   await request(remove);
+  expect(room.referenceRemoved).toHaveBeenCalledTimes(1);
   expect((await read([saved.id])).ok).toBe(false);
 
   await request(add);

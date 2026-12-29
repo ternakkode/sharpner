@@ -28,7 +28,8 @@ function fixture(id = "file") {
     try { const result = fn(); db.exec("RELEASE write"); return result; }
     catch (e) { db.exec("ROLLBACK TO write; RELEASE write"); throw e; }
   } }, getWebSockets: () => [], waitUntil: (p: Promise<unknown>) => pending.push(p) } as unknown as DurableObjectState;
-  const env = { FILES: { delete: async () => {} }, DB: { prepare: () => ({ bind: () => ({ run: async () => {}, first: async () => ({ name: "FraxNet" }), all: async () => ({ results: id === "library" ? [{ id: "product" }] : [] }) }) }) } } as unknown as Env;
+  const screenshots: { id: string }[] = [];
+  const env = { FILES: { delete: async () => {} }, DB: { prepare: (sql:string) => ({ bind: () => ({ run: async () => {}, first: async () => ({ name: "FraxNet" }), all: async () => ({ results: sql.includes("ui_references") ? screenshots : id === "library" ? [{ id: "product" }] : [] }) }) }) } } as unknown as Env;
   const wake = () => {
     const room = new FileRoom(ctx, env);
     Object.assign(room, { broadcast: (m: ServerMsg) => broadcasts.push(m) });
@@ -36,7 +37,7 @@ function fixture(id = "file") {
   };
   const room = wake(), page = room.pages()[0]!;
   const apply = async (ops: Op[]) => { await room.apply(id, "https://sharpner.example", ops, member); while (pending.length) await Promise.all(pending.splice(0)); };
-  return { room, page, db, apply, wake, alarm, broadcasts };
+  return { room, page, db, apply, wake, alarm, broadcasts, screenshots };
 }
 
 describe("Design System page persistence", () => {
@@ -239,4 +240,192 @@ describe("Chat memory", () => {
     expect(after.memory.preferences.map((p) => p.staleReason)).toEqual([undefined, "Token missing", "Component missing"]);
     expect(after.context.memory.preferences.map((p) => p.rule.value)).toEqual(["--color-ink"]);
   });
+});
+
+async function issuesFixture() {
+  const { room, apply, page, wake } = fixture("app");
+  const pageId = page.id;
+  const frame = (id: string, height: number): Op => ({
+    t: "node.put",
+    id,
+    node: {
+      pageId,
+      name: id,
+      source:
+        '<table style="gap:8px;font-size:14px;border-radius:4px;background:#ff0077">' +
+        ('<tr style="height:' + height + 'px"></tr>').repeat(height) +
+        "</table>",
+    },
+  });
+
+  await apply([
+    { t: "page.put", page: { id: "blank", name: "Bugs", sort: 2 } },
+    {
+      t: "node.put",
+      id: "tokens",
+      node: {
+        pageId,
+        kind: "tokens",
+        source:
+          "@theme { --color-primary: #124567; --font-body: Inter; --spacing: 4px; --radius: 9px; }",
+      },
+    },
+    {
+      t: "node.put",
+      id: "button",
+      node: { pageId, kind: "component", name: "Button/Primary", source: "<button/>" },
+    },
+    frame("Issues", 36),
+    frame("Bugs", 36),
+    frame("Outlier", 72),
+    frame("Draft", 90),
+  ]);
+
+  return { room, apply, wake, pageId };
+}
+
+it("uses resolved tokens, counts frames once, persists decisions and drops stale evidence from new chats", async () => {
+  const { room, apply, wake, pageId } = await issuesFixture();
+  const input = {
+    pageId: "blank",
+    targets: [],
+    messages: [{ author: "member", body: "Create Bugs" }],
+  };
+  const read = () => wake().chatContext(input);
+
+  expect((await read()).suggestions).toBeUndefined();
+  const draft = { id: "Draft", rev: room.node("Draft")!.rev };
+  const scoped = await room.chatContext({ ...input, pageId, review: true, targets: [draft] });
+
+  expect(scoped.suggestions!.some((s) => s.rule.key === "rowHeight")).toBe(false);
+
+  room.approve("app", ["Issues", "Bugs", "Outlier"], true, member);
+  const review = await room.chatContext({ ...input, review: true });
+  const suggestions = review.suggestions!;
+  const rules = Object.fromEntries(suggestions.map((s) => [s.rule.key, s.rule.value]));
+
+  expect(rules).toEqual({
+    primaryColor: "--color-primary",
+    bodyFont: "--font-body",
+    spacing: "--spacing",
+    radius: "--radius",
+    primaryAction: "x-button-primary",
+    textSize: 14,
+    density: "compact",
+    rowHeight: 36,
+    layout: "table",
+  });
+  expect(suggestions.find((s) => s.rule.key === "primaryColor")?.links[0]?.nodeId).toBe("tokens");
+  expect(review.context.memory.preferences).toEqual([]);
+  const row = suggestions.find((s) => s.rule.key === "rowHeight")!;
+
+  expect(row.links.map((l) => l.nodeId).sort()).toEqual(["Bugs", "Issues"]);
+  const choice = {
+    version: 1,
+    action: "save",
+    rule: row.rule,
+    evidence: row.evidence,
+    origin: "design-dna",
+    source: null,
+    pageId: null,
+    revision: review.memory.revision,
+  } as const;
+  const saved = (await room.updateMemory(choice))!;
+  const other = fixture("other");
+
+  expect(
+    (await other.room.chatContext({ ...input, pageId: other.page.id, review: true })).suggestions,
+  ).toEqual([]);
+  expect((await other.room.memory()).preferences).toEqual([]);
+  const decline = {
+    version: 1,
+    action: "decline",
+    rule: { key: "density", value: "compact" },
+    revision: saved.revision,
+  } as const;
+
+  await room.updateMemory(decline);
+  const fresh = await read();
+
+  expect(fresh.memory.declined).toEqual([decline.rule]);
+  expect(fresh.context.nodes).toEqual([]);
+  expect(fresh.context.memory.preferences.map((p) => p.rule)).toEqual([row.rule]);
+  expect(JSON.stringify(fresh.context.memory.preferences)).not.toContain("evidence");
+  expect(await room.updateMemory(choice)).toBeNull();
+
+  await apply([{ t: "node.put", id: "Issues", node: { source: "<p>New</p>" } }]);
+  expect((await read()).context.memory.preferences).toEqual([]);
+  expect((await read()).memory.preferences[0]!.status).toBe(staleRule);
+  expect(
+    await room.updateMemory({ ...choice, revision: (await read()).memory.revision }),
+  ).toBeNull();
+});
+
+it("checks screenshot membership on save and on each fresh turn, without attaching the image", async () => {
+  const { room, page, apply, wake, screenshots } = fixture("app");
+
+  await apply([{ t: "page.put", page: { ...page, name: "Empty" } }]);
+  const input = { pageId: page.id, targets: [], messages: [] };
+  const save = {
+    version: 1,
+    action: "save",
+    rule: { key: "accentColor", value: "#ff3344" },
+    origin: "design-dna",
+    evidence: { kind: "screenshot", id: "shot" },
+    source: null,
+    pageId: null,
+    revision: (await room.memory()).revision,
+  } as const;
+
+  expect(await room.updateMemory(save)).toBeNull();
+  screenshots.push({ id: "shot" });
+  expect(await room.updateMemory(save)).toBeTruthy();
+  const before = (await wake().chatContext(input)).context;
+
+  expect(before.memory.preferences.map((p) => p.rule)).toEqual([save.rule]);
+  expect(JSON.stringify(before)).not.toContain('"shot"');
+  screenshots.pop();
+  room.referenceRemoved();
+  const after = await wake().chatContext(input);
+
+  expect(after.context.contextRevision).toBeGreaterThan(before.contextRevision);
+  expect(after.context.memory.preferences).toEqual([]);
+  expect(after.memory.preferences[0]?.staleReason).toBe("Screenshot removed");
+});
+
+it("rechecks approvals and linked design revisions before reusing suggestions", async () => {
+  const { room, page, apply } = fixture("app");
+  const pageId = page.id;
+
+  await apply([
+    { t: "node.put", id: "screen", node: { pageId, source: "<main><aside>Info</aside></main>" } },
+    {
+      t: "node.put",
+      id: "token",
+      node: { pageId, kind: "tokens", source: "@theme { --font-body: Inter; }" },
+    },
+  ]);
+  room.approve("app", ["screen"], true, member);
+  const review = await room.chatContext({ pageId, review: true, targets: [], messages: [] });
+
+  for (const { rule, evidence } of review.suggestions!) {
+    await room.updateMemory({
+      version: 1,
+      action: "save",
+      origin: "design-dna",
+      pageId: null,
+      source: null,
+      revision: (await room.memory()).revision,
+      rule,
+      evidence,
+    });
+  }
+
+  expect((await room.memory()).preferences).toHaveLength(2);
+  room.approve("app", ["screen"], false, member);
+  expect((await room.memory()).preferences[1]?.staleReason).toBe("Approval no longer current");
+  await apply([
+    { t: "node.put", id: "token", node: { source: "@theme { --font-body: Georgia; }" } },
+  ]);
+  expect((await room.memory()).preferences[0]?.staleReason).toBe("Design system changed");
 });

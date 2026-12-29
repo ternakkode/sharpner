@@ -1,3 +1,4 @@
+import type { PageRules } from "../shared/page-rules";
 import { useEffect, useState, type ReactElement } from "react";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
@@ -16,10 +17,12 @@ import {
   type Preference,
 } from "../shared/memory";
 import type { Brand, Page } from "../shared/types";
+import { DesignDNA } from "./DesignDNA";
 import { api } from "./api";
 import { ResponsiveDialog } from "./dialog-runtime";
 import type { Room } from "./room";
 
+type Preview = MemoryPreview & { rules: PageRules };
 type Props = MemoryQuery & { fileId: string; room: Room; layout?: Layout };
 
 export function MemoryControl(props: Props): ReactElement {
@@ -34,7 +37,8 @@ export function MemoryControl(props: Props): ReactElement {
         open={open}
         onOpenChange={setOpen}
         title="Memory"
-        description="Chat uses this file’s preferences with every agent. Page rules override file defaults. Ask for a one-time exception in your message."
+        className="sm:max-w-lg"
+        description="Chat uses this file’s preferences with every agent. Explicit rules take priority over suggestions. Ask for a one-time exception in your message."
       >
         {open && <MemoryPanel {...props} />}
       </ResponsiveDialog>
@@ -46,8 +50,8 @@ type Draft = Omit<Preference, "id"> & { id?: string };
 
 function useMemory({ fileId, pageId, targets, message, room, layout }: Props) {
   const path = "/files/" + fileId + "/memory";
-  const [query, setQuery] = useState({ pageId, targets, message });
-  const [data, setData] = useState<MemoryPreview>();
+  const [query, setQuery] = useState({ pageId, targets, message, review: false });
+  const [data, setData] = useState<Preview>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<Draft | undefined>(
@@ -65,21 +69,30 @@ function useMemory({ fileId, pageId, targets, message, room, layout }: Props) {
     const controller = new AbortController();
     const signal = controller.signal;
 
-    api<MemoryPreview>(path, { method: "POST", json: query, signal })
+    api<Preview>(path, { method: "POST", json: query, signal })
       .then((preview) => {
-        if (!signal.aborted) setData(preview);
+        if (!signal.aborted) {
+          setData(preview);
+          setBusy(false);
+        }
       })
       .catch((e: Error) => {
-        if (!signal.aborted) setError(e.message);
+        if (!signal.aborted) {
+          setError(e.message);
+          setBusy(false);
+        }
       });
 
     return () => controller.abort();
   }, [path, query]);
 
-  function reload() {
-    setData(undefined);
+  function reload(review = query.review, retain = false) {
+    if (!retain) setData(undefined);
+
+    setBusy(true);
+    setDraft(undefined);
     setError("");
-    setQuery({ pageId, targets, message });
+    setQuery({ pageId, targets, message, review });
   }
 
   async function save(change: MemoryChange) {
@@ -87,11 +100,9 @@ function useMemory({ fileId, pageId, targets, message, room, layout }: Props) {
 
     try {
       await api(path, { method: "PATCH", json: change });
-      setDraft(undefined);
-      reload();
+      reload(query.review, true);
     } catch (e) {
       setError((e as Error).message);
-    } finally {
       setBusy(false);
     }
   }
@@ -113,16 +124,16 @@ function existingLayout(draft?: Draft, data?: MemoryPreview): SavedPreference | 
 
 function MemoryPanel(props: Props): ReactElement {
   const { room } = props;
-  const { data, error, reload, draft, setDraft, save, busy, frames } = useMemory(props);
-
-  const replacing = props.layout ? existingLayout(draft, data) : undefined;
+  const state = useMemory(props);
+  const { data, error, reload, draft, setDraft, save, busy } = state;
+  const disabled = busy || !!error;
 
   return (
     <div className="grid min-w-0 gap-4 text-xs/relaxed wrap-anywhere">
       {error && (
         <div role="alert">
           {error}{" "}
-          <Button variant="secondary" onClick={reload}>
+          <Button variant="secondary" onClick={() => reload()}>
             Reload memory
           </Button>
         </div>
@@ -130,80 +141,124 @@ function MemoryPanel(props: Props): ReactElement {
       {!data && !error && <p role="status">Loading memory…</p>}
       {data && (
         <>
-          <section>
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="font-medium">Saved preferences</h3>
-              {!draft && (
-                <Button
-                  variant="secondary"
-                  disabled={busy}
-                  onClick={() =>
-                    setDraft({
-                      rule: { key: "density", value: "compact" },
-                      origin: "member",
-                      pageId: null,
-                      source: null,
-                    })
-                  }
-                >
-                  Add preference
-                </Button>
-              )}
-            </div>
-            {draft && (
-              <PreferenceEditor
-                draft={draft}
-                update={setDraft}
-                references={data.references}
-                room={room}
-                frames={[...frames, ...data.context.examples]}
-                busy={busy || !!error}
-                submitLabel={
-                  replacing ? `Replace ${replacing.rule.value} preference` : "Save preference"
-                }
-                submit={() =>
-                  save({
-                    ...draft,
-                    id: replacing?.id ?? draft.id,
-                    reason: draft.reason?.trim() || undefined,
-                    version: 1,
-                    action: "save",
-                    revision: data.revision,
-                    source: draft.source && { id: draft.source.id, rev: draft.source.rev },
-                  })
-                }
-              />
-            )}
-            {!draft && !data.preferences.length && (
-              <p className="mt-2 text-muted-foreground">No saved preferences yet.</p>
-            )}
-            {data.preferences.map((choice) => (
-              <PreferenceRow
-                key={choice.id}
-                choice={choice}
-                pages={room.pages}
-                included={data.context.preferences.some((p) => p.id === choice.id)}
-                disabled={busy || !!draft}
-                edit={() =>
-                  setDraft({
-                    id: choice.id,
-                    rule: choice.rule,
-                    pageId: choice.pageId,
-                    source: choice.source,
-                    reason: choice.reason,
-                    origin: "member",
-                  })
-                }
-                forget={() =>
-                  save({ version: 1, action: "forget", id: choice.id, revision: data.revision })
-                }
-              />
-            ))}
-          </section>
+          <div hidden={!!draft}>
+            <DesignDNA
+              fileId={props.fileId}
+              data={data}
+              disabled={disabled}
+              refresh={() => reload(true)}
+              save={save}
+              edit={setDraft}
+            />
+          </div>
+          <SavedRules room={room} data={data} state={state} rememberLayout={!!props.layout} />
           <ContextEvidence preview={data} />
+          {!draft && !error && (
+            <section className="grid gap-2 border-t pt-3">
+              <p className="text-muted-foreground">
+                Includes this page’s description, Brand, effective rules, and the tokens and
+                components they reference.
+              </p>
+              <Button variant="secondary" asChild>
+                <a
+                  download="design-rules.json"
+                  href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(data.rules, null, 2))}`}
+                >
+                  Download page rules
+                </a>
+              </Button>
+            </section>
+          )}
         </>
       )}
     </div>
+  );
+}
+
+type SavedRulesProps = {
+  room: Room;
+  data: Preview;
+  state: ReturnType<typeof useMemory>;
+  rememberLayout: boolean;
+};
+
+function SavedRules({ room, data, state, rememberLayout }: SavedRulesProps) {
+  const { draft, setDraft, frames, busy, save, error } = state;
+  const disabled = busy || !!error;
+  const replacing = rememberLayout ? existingLayout(draft, data) : undefined;
+
+  return (
+    <section>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="font-medium">
+          {draft?.evidence ? "Review suggestion" : "Saved preferences"}
+        </h3>
+        {!draft && (
+          <Button
+            variant="secondary"
+            disabled={busy}
+            onClick={() =>
+              setDraft({
+                rule: { key: "density", value: "compact" },
+                origin: "member",
+                pageId: null,
+                source: null,
+              })
+            }
+          >
+            Add preference
+          </Button>
+        )}
+      </div>
+      {draft && (
+        <PreferenceEditor
+          draft={draft}
+          update={setDraft}
+          references={data.references}
+          room={room}
+          frames={[...frames, ...data.context.examples]}
+          busy={disabled}
+          submitLabel={
+            replacing
+              ? `Replace ${replacing.rule.value} preference`
+              : draft.evidence
+                ? "Accept preference"
+                : "Save preference"
+          }
+          submit={() =>
+            save({
+              ...draft,
+              id: replacing?.id ?? draft.id,
+              reason: draft.reason?.trim() || undefined,
+              version: 1,
+              action: "save",
+              revision: data.revision,
+              source: draft.source && { id: draft.source.id, rev: draft.source.rev },
+            })
+          }
+        />
+      )}
+      {!draft && !data.preferences.length && (
+        <p className="mt-2 text-muted-foreground">No saved preferences yet.</p>
+      )}
+      {data.preferences.map((choice) => (
+        <PreferenceRow
+          key={choice.id}
+          choice={choice}
+          pages={room.pages}
+          included={data.context.preferences.some((p) => p.id === choice.id)}
+          disabled={busy || !!draft}
+          edit={() => {
+            const { status: _status, staleReason: _reason, ...saved } = choice;
+
+            setDraft(saved);
+          }}
+          forget={() =>
+            save({ version: 1, action: "forget", id: choice.id, revision: data.revision })
+          }
+        />
+      ))}
+    </section>
   );
 }
 
@@ -215,6 +270,14 @@ type RowProps = {
   edit: () => void;
   forget: () => void;
 };
+
+function preferenceState(choice: SavedPreference, included: boolean) {
+  if (choice.staleReason) return choice.staleReason + " · Not used";
+
+  if (included) return "In this chat";
+
+  return choice.pageId ? "Not used on this page" : "Overridden here";
+}
 
 function PreferenceRow({
   choice,
@@ -228,13 +291,8 @@ function PreferenceRow({
   const scope = pageId
     ? (pages.find((p) => p.id === pageId)?.name ?? "Deleted page")
     : "Whole file";
-  const state = choice.staleReason
-    ? choice.staleReason + " · Not used"
-    : included
-      ? "In this chat"
-      : pageId
-        ? "Other page"
-        : "Overridden here";
+  const state = preferenceState(choice, included);
+  const staleSuggestion = choice.evidence && choice.staleReason;
 
   return (
     <div className="mt-2 border-t pt-2">
@@ -244,9 +302,11 @@ function PreferenceRow({
         </p>
         {!disabled && (
           <div className="flex gap-1">
-            <Button size="sm" variant="secondary" onClick={edit}>
-              Edit
-            </Button>
+            {!staleSuggestion && (
+              <Button size="sm" variant="secondary" onClick={edit}>
+                Edit
+              </Button>
+            )}
             <Button size="sm" variant="ghost" onClick={forget}>
               Forget
             </Button>
@@ -259,6 +319,7 @@ function PreferenceRow({
         {source && " · " + source.name + " v" + source.rev}
       </p>
       {reason && <p>{reason}</p>}
+      {staleSuggestion && <p>Forget this rule to review a replacement.</p>}
     </div>
   );
 }
@@ -278,6 +339,18 @@ function outdatedSource(source: Preference["source"], room: Room): boolean {
   return !!source && room.nodes.get(source.id)?.rev !== source.rev;
 }
 
+function sourceKey(source: Preference["source"]) {
+  return source ? source.id + "/" + source.rev : "";
+}
+
+function validRule(rule: DesignRule, references: RuleReferences) {
+  if (typeof rule.value === "number") return rule.value > 0;
+
+  if (rule.key === "accentColor") return /^#[0-9a-f]{6}$/i.test(rule.value);
+
+  return ruleChoices(rule.key, references).includes(rule.value);
+}
+
 function PreferenceEditor({
   room,
   references,
@@ -289,19 +362,17 @@ function PreferenceEditor({
   submit,
 }: EditorProps): ReactElement {
   const { pages } = room;
-  const options = new Map(frames.map((frame) => [frame.id + "/" + frame.rev, frame]));
+  const options = new Map(frames.map((frame) => [sourceKey(frame), frame]));
   const { source, pageId } = draft;
 
-  const selected = source ? source.id + "/" + source.rev : "";
+  const selected = sourceKey(source);
 
   if (source) options.set(selected, source);
 
+  const showSource = draft.evidence ? false : options.size > 0;
+
   const outdated = outdatedSource(draft.source, room);
-  const rule = draft.rule;
-  const valid =
-    rule.key === "rowHeight"
-      ? rule.value > 0
-      : ruleChoices(rule.key, references).includes(rule.value);
+  const valid = validRule(draft.rule, references);
 
   return (
     <form
@@ -312,9 +383,17 @@ function PreferenceEditor({
       }}
     >
       <RuleFields
+        locked={!!draft.evidence}
         rule={draft.rule}
         references={references}
-        change={(rule) => update({ ...draft, rule })}
+        change={(rule) => {
+          const edited = draft.evidence && !draft.reason?.startsWith("Edited from ");
+          const reason = edited
+            ? ("Edited from " + draft.rule.value + " · " + (draft.reason ?? "")).slice(0, 200)
+            : draft.reason;
+
+          update({ ...draft, rule, reason });
+        }}
       />
       <label>
         Apply to
@@ -336,7 +415,7 @@ function PreferenceEditor({
           ))}
         </NativeSelect>
       </label>
-      {!!options.size && (
+      {showSource && (
         <label>
           Source frame
           <NativeSelect
@@ -376,17 +455,20 @@ function PreferenceEditor({
 }
 
 type RuleProps = {
+  locked: boolean;
   rule: DesignRule;
   references: RuleReferences;
   change: (rule: DesignRule) => void;
 };
 
-function RuleFields({ rule, references, change }: RuleProps): ReactElement {
+function RuleFields({ rule, references, change, locked }: RuleProps): ReactElement {
   const choices = ruleChoices(rule.key, references);
   const keys = Object.keys(ruleLabels) as DesignRule["key"][];
 
   function select(key: DesignRule["key"], value?: string) {
-    if (key === "rowHeight") change({ key, value: Number(value ?? 40) });
+    if (key === "rowHeight" || key === "textSize" || key === "gap" || key === "cornerRadius")
+      change({ key, value: Number(value ?? (key === "rowHeight" ? 40 : 16)) });
+    else if (key === "accentColor") change({ key, value: value ?? "#000000" });
     else change({ key, value: value ?? ruleChoices(key, references)[0] ?? "" } as DesignRule);
   }
 
@@ -396,6 +478,8 @@ function RuleFields({ rule, references, change }: RuleProps): ReactElement {
         Design rule
         <NativeSelect
           className="w-full"
+          autoFocus={!locked}
+          disabled={locked}
           value={rule.key}
           onChange={(event) => select(event.target.value as DesignRule["key"])}
         >
@@ -408,8 +492,17 @@ function RuleFields({ rule, references, change }: RuleProps): ReactElement {
       </label>
       <label>
         Value
-        {rule.key === "rowHeight" ? (
+        {rule.key === "accentColor" ? (
           <Input
+            autoFocus={locked}
+            required
+            pattern="#[a-fA-F0-9]{6}"
+            value={rule.value}
+            onChange={(event) => select(rule.key, event.target.value)}
+          />
+        ) : typeof rule.value === "number" ? (
+          <Input
+            autoFocus={locked}
             type="number"
             min={1}
             max={4096}
@@ -421,6 +514,7 @@ function RuleFields({ rule, references, change }: RuleProps): ReactElement {
           <NativeSelect
             className="w-full"
             value={rule.value}
+            autoFocus={locked}
             disabled={!choices.length}
             onChange={(event) => select(rule.key, event.target.value)}
           >

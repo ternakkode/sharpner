@@ -1,3 +1,4 @@
+import { sameRule, topic, type Evidence } from "../shared/design-dna";
 import { tokenNames, type CanvasNode, type DesignSystem, type Page } from "../shared/types";
 import {
   activeRule,
@@ -14,6 +15,9 @@ export type MemoryFile = {
   pages: Page[];
   frame: (id: string) => CanvasNode | undefined;
   references: RuleReferences;
+  designRevision: number;
+  screenshots: Set<string>;
+  approved: (node: CanvasNode) => boolean;
 };
 
 export function ruleReferences(design: DesignSystem): RuleReferences {
@@ -34,23 +38,52 @@ function staleReason(choice: Preference | SavePreference, file: MemoryFile): str
     if (node?.kind !== "frame" || node.rev !== source.rev) return "Source frame changed or removed";
   }
 
-  if (rule.key !== "rowHeight" && !ruleChoices(rule.key, file.references).includes(rule.value))
+  if (
+    typeof rule.value === "string" &&
+    rule.key !== "accentColor" &&
+    !ruleChoices(rule.key, file.references).includes(rule.value)
+  )
     return rule.key === "primaryAction" ? "Component missing" : "Token missing";
+
+  if (choice.evidence) return staleEvidence(choice.evidence, file);
 }
 
-type StoredMemory = { version: 1; preferences: Preference[] };
+function staleEvidence(evidence: Evidence, file: MemoryFile): string | undefined {
+  if (evidence.kind === "screenshot" && !file.screenshots.has(evidence.id))
+    return "Screenshot removed";
 
-export function readMemory(
-  revision: number,
-  stored: string | null,
-  file: MemoryFile,
-): MemorySnapshot {
+  if (evidence.kind === "system" && evidence.revision !== file.designRevision)
+    return "Design system changed";
+
+  if ("frames" in evidence) {
+    for (const frame of evidence.frames) {
+      const node = file.frame(frame.id);
+
+      if (node?.kind !== "frame" || node.rev !== frame.rev) return "Evidence changed or removed";
+
+      if (evidence.kind === "approved" && !file.approved(node)) return "Approval no longer current";
+    }
+  }
+}
+
+type StoredMemory = Pick<MemorySnapshot, "version" | "declined"> & { preferences: Preference[] };
+
+export function storedMemory(stored: string | null): StoredMemory {
   const saved: StoredMemory = stored ? JSON.parse(stored) : { version: 1, preferences: [] };
 
   if (saved.version !== 1) throw new Error("Unsupported memory version.");
 
+  return saved;
+}
+
+export function readMemory(
+  revision: number,
+  saved: StoredMemory,
+  file: MemoryFile,
+): MemorySnapshot {
   return {
     version: saved.version,
+    declined: saved.declined,
     revision,
     preferences: saved.preferences.map((choice) => {
       const problem = staleReason(choice, file);
@@ -72,6 +105,24 @@ export function changeMemory(
   const preferences = snapshot.preferences.map(
     ({ status: _status, staleReason: _reason, ...choice }) => choice,
   );
+
+  if (change.action === "forget" || change.action === "save") {
+    return changePreference({ version: 1, preferences, declined: snapshot.declined }, change, file);
+  }
+
+  const declined = (snapshot.declined ?? []).filter((rule) => !sameRule(rule, change.rule));
+
+  if (change.action === "decline") declined.push(change.rule);
+
+  if (declined.length > 64) throw new Error("Restore a declined suggestion before declining more.");
+
+  return { version: 1, preferences, declined };
+}
+
+type PreferenceChange = Extract<MemoryChange, { action: "save" | "forget" }>;
+
+function changePreference(saved: StoredMemory, change: PreferenceChange, file: MemoryFile) {
+  const { preferences } = saved;
   const index = preferences.findIndex((p) => p.id === change.id);
 
   if (change.id && index < 0) return null;
@@ -83,7 +134,8 @@ export function changeMemory(
 
     if (
       preferences.some(
-        (p) => p.id !== change.id && p.pageId === change.pageId && p.rule.key === change.rule.key,
+        (p) =>
+          p.id !== change.id && p.pageId === change.pageId && topic(p.rule) === topic(change.rule),
       )
     )
       throw new Error("A rule already exists for this scope. Edit it instead.");
@@ -96,7 +148,7 @@ export function changeMemory(
 
   if (preferences.length > 32) throw new Error("Forget a preference before saving more than 32.");
 
-  return { version: 1, preferences };
+  return saved;
 }
 
 function preference(change: SavePreference, file: MemoryFile): Preference {
@@ -109,6 +161,7 @@ function preference(change: SavePreference, file: MemoryFile): Preference {
     pageId,
     origin,
     reason,
+    evidence: change.evidence,
     source: node ? { id: node.id, rev: node.rev, name: node.name } : null,
   };
 }

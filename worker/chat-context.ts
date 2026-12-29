@@ -26,6 +26,7 @@ import {
 export type ChatInput = Pick<SelectionContext, "messages" | "pin"> & {
   pageId: string;
   targets: Target[];
+  review?: boolean;
 };
 
 type SourceNode = CanvasNode & { source: string };
@@ -48,7 +49,10 @@ export function chatContext(file: FileContext, input: ChatInput): SelectionConte
 
   const nodes = input.targets.map((target) => editable(file, page, target));
   const { library, memory, design } = file;
-  const preferences = effectivePreferences(memory, page.id);
+
+  const preferences = effectivePreferences(memory, page.id).map(
+    ({ evidence: _evidence, ...rule }) => rule,
+  );
   const required = scopeDesign(nodes.map((n) => n.source).join("\n"), design);
 
   const context: SelectionContext = {

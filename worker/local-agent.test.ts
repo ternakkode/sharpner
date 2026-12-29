@@ -29,7 +29,12 @@ vi.mock("./data", async (original) => ({
       context: {
         nodes: [{ kind: "frame" }],
         design: { tokens: "", components: [{ tag: "x-card", html: "Card" }] },
-        memory: { preferences: [{ rule: { key: "rowHeight", value: 40 } }] },
+        page: "Home",
+        memory: {
+          brand: { name: "Atlas", voice: [], guidelines: "" },
+          catalog: [],
+          preferences: [{ pageId: null, rule: { key: "rowHeight", value: 40 } }],
+        },
         contextRevision: 3,
         messages,
       },
@@ -209,4 +214,57 @@ it("limits state generation to one original and refuses changes to it", async ()
   expect(await (await request({ ...read, state })).json()).toMatchObject({ state, designRev: "3" });
   expect((await request({ ...write, state, designRev: "3" })).status).toBe(400);
   expect(mocks.apply).not.toHaveBeenCalled();
+});
+
+it("restricts Design DNA review and evidence writes to the local file page", async () => {
+  const path = origin + "/api/files/file/memory";
+  const request = (method: string, body: object, page = "/f/file") =>
+    app.request(
+      path,
+      {
+        method,
+        headers: { origin, referer: origin + page },
+        body: JSON.stringify(body),
+      },
+      {} as Env,
+    );
+  const query = { pageId: "p", message: "", targets: [], review: true };
+  const save = {
+    version: 1,
+    revision: 3,
+    action: "save",
+    origin: "design-dna",
+    source: null,
+    pageId: null,
+    evidence: { kind: "screenshot", id: crypto.randomUUID() },
+    rule: { key: "accentColor", value: "#ff3344" },
+  };
+
+  expect((await request("POST", query, "/s/token")).status).toBe(403);
+  expect((await request("PATCH", save, "/f/other")).status).toBe(403);
+  const preview = await request("POST", { ...query, message: "private" });
+
+  expect(preview.status).toBe(200);
+  const { rules } = (await preview.json()) as { rules: object };
+
+  expect(rules).toMatchObject({
+    page: { name: "Home" },
+    revision: 3,
+    rules: [{ key: "rowHeight", value: 40, unit: "px", scope: "file" }],
+  });
+  expect(JSON.stringify(rules)).not.toContain("private");
+  expect(
+    (
+      await request("PATCH", {
+        ...save,
+        evidence: { kind: "scope", frames: [{ id: "a", rev: 1 }] },
+      })
+    ).status,
+  ).toBe(400);
+  expect(
+    (await request("PATCH", { ...save, rule: { key: "accentColor", value: "url(x)" } })).status,
+  ).toBe(400);
+  mocks.update.mockReturnValueOnce({ revision: 4 });
+  expect((await request("PATCH", save)).status).toBe(200);
+  expect(mocks.update).toHaveBeenCalledWith(save);
 });
