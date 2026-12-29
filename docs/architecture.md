@@ -430,6 +430,24 @@ references and context, then submits only the stored answer to the ordinary
 revision-checked FileRoom write and version capture. The member saves any
 layout preference separately in Memory.
 
+### Prototype flow and implementation notes
+
+The local editor saves one flow per file through `worker/flow-routes.ts`.
+FileRoom checks the flow revision and the frame revisions before saving.
+The player in `src/flow/FlowPlayer.tsx` supplies the transition buttons and
+keeps input values in memory during playback. It and Inspect subscribe to
+document changes through `src/use-frame-document.ts`. Each tool pins the
+frame and only the component definitions it needs, independently of the
+visible canvas. Both wait for current sources before opening a document.
+
+`worker/notes-routes.ts` accepts selected frame revisions or a saved flow
+revision from the local file editor. `worker/implementation-notes.ts`
+checks approvals, marks changes since approval and collects current HTML,
+dependencies, page rules and state links. It omits conversations and reference
+attachments. The editor adds width checks for matching revisions from this
+session. `src/ImplementationNotes.tsx` offers the result as Markdown or JSON
+and disables downloads when the snapshot becomes stale.
+
 ### File memory
 
 Local Chat stores explicit rules in the file's SQLite metadata. Opening Memory

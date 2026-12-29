@@ -93,6 +93,12 @@ applicable saved rules and up to two unchanged approved examples to the chosen
 provider. The examples are read only. Even a blank page can use the file's
 components and its library.
 
+For a small change, select a frame and choose **Inspect**. Pick a heading or
+button and preview its text, colour or padding. **Apply** saves that one
+instance without calling a provider. You can also describe the change in Chat
+while the element is selected. Generated content and shared definitions stay
+read-only in Inspect.
+
 Choose **References** to save a link, screenshot or note in this file. Pick the
 aspect to borrow, then **Include** up to three examples for the next turn.
 Sharpner sends selected links and notes to your agent and attaches screenshots
@@ -137,6 +143,17 @@ current Chat provider for a separate frame. Chat checks the new design at
 the original size and keeps the original unchanged. Use **Show state on canvas**
 in the reply or reopen the review to visit a linked state. After a change to
 the original, open **States from earlier revisions** to find older states.
+
+Open **Prototype flow** in the file menu to connect two or more frames.
+Choose a start frame, add a transition and name its action. **Save flow** and
+**Play** let you try the journey using those action buttons. A file keeps one
+saved flow. If a frame changes, review its new revision before playing again.
+
+To start implementation, approve the frames and choose **Implementation notes**
+in the file menu. Download the selection or saved flow as Markdown or JSON.
+The notes include current HTML, components, tokens, rules, transitions and
+open questions. Check warnings for edits since approval. Width checks come
+from this session only. Review the source for private content before sharing.
 
 Open **Version history** in the local file menu to compare and undo a whole Chat
 turn. Each file keeps its last 20 design changes. If the two snapshots and their
