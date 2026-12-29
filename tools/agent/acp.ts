@@ -130,7 +130,6 @@ type Adapter = {
   capabilities: AgentCapabilities;
   provider: Provider;
   cwd: string;
-  directory: string;
   prompt: (id: string, text: string, references: Reference[]) => Promise<AgentResponse>;
 };
 
@@ -220,8 +219,7 @@ export function withAgent<T>(
 ): Promise<AgentResult<T>> {
   const { provider, model, effort } = chat;
 
-  return withAdapter(provider, signal, chat.binding?.directory, async (adapter) => {
-    const { directory } = adapter;
+  return withAdapter(provider, signal, chat.binding?.directory, async (adapter, directory) => {
     const login = await loginScope(adapter, chat);
     const previous =
       login &&
@@ -320,7 +318,7 @@ async function withAdapter<T>(
   provider: Provider,
   signal: AbortSignal,
   directory: string = randomUUID(),
-  run: (adapter: Adapter) => Promise<T>,
+  run: (adapter: Adapter, directory: string) => Promise<T>,
 ): Promise<T> {
   const script = fileURLToPath(new URL("./index.js", import.meta.resolve(adapters[provider])));
   const cwd = join(tmpdir(), "sharpner-agent-" + z.uuid().parse(directory));
@@ -332,7 +330,7 @@ async function withAdapter<T>(
       const env = provider === "codex" ? await codexEnvironment(script, cwd, signal) : {};
 
       return await connect(script, cwd, env, provider, signal, (adapter) =>
-        run({ ...adapter, directory }),
+        run(adapter, directory),
       );
     } finally {
       await rm(cwd, { force: true, recursive: true });
@@ -354,7 +352,7 @@ async function connect<T>(
   env: NodeJS.ProcessEnv,
   provider: Provider,
   signal: AbortSignal,
-  run: (adapter: Omit<Adapter, "directory">) => Promise<T>,
+  run: (adapter: Adapter) => Promise<T>,
 ) {
   signal.throwIfAborted();
   const child = spawn(process.execPath, [script], {

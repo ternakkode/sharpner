@@ -56,6 +56,7 @@ function Selectors({ fileId, provider, settings, change, disabled }: Props) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const { model, effort } = settings;
+  const ready = !loading && !error;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -88,15 +89,15 @@ function Selectors({ fileId, provider, settings, change, disabled }: Props) {
         value={model}
         options={options?.models}
         disabled={disabled || !options}
-        ready={!error && !loading}
+        ready={ready}
         change={(next) => change({ model: next })}
       />
       <Choice
         label="Effort"
         value={effort}
         options={options?.efforts}
-        disabled={disabled || loading || !!error}
-        ready={!error && !loading}
+        disabled={disabled || !ready}
+        ready={ready}
         change={(next) => change({ model, effort: next })}
       />
       {loading && <p role="status">Loading choices from {providers[provider]}…</p>}
