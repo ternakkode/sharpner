@@ -656,7 +656,7 @@ export class FileRoom extends DurableObject<Env> {
       ? components : null;
 
     const suggestions = input.review ? designSuggestions({
-      ...file, library, approvals, targets: input.targets, approval: (id) => this.approval(id),
+      ...file, library, approvals, targets: input.targets,
       excerpt: (id) => this.sql.exec<{ source: string }>("SELECT substr(source,1,8192) AS source FROM nodes WHERE id = ?", id).toArray()[0]!.source,
     }) : undefined;
 

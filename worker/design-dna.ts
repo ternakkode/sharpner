@@ -1,5 +1,5 @@
 import { approvalState, type Approval } from "../shared/approvals";
-import { densityFor, topic, type SourceLink, type Suggestion } from "../shared/design-dna";
+import { rowRules, topic, type SourceLink, type Suggestion } from "../shared/design-dna";
 import { foundations } from "../shared/design-system";
 import type { DesignRule } from "../shared/memory";
 import {
@@ -20,7 +20,6 @@ type Review = {
   targets: Target[];
   frame: (id: string) => CanvasNode | undefined;
   excerpt: (id: string) => string;
-  approval: (id: string) => Approval | undefined;
 };
 
 export function designSuggestions(review: Review): Suggestion[] {
@@ -29,7 +28,7 @@ export function designSuggestions(review: Review): Suggestion[] {
   const components = new Set(review.design.components.slice(0, 256).map((c) => c.tag));
 
   for (const suggestion of [
-    ...definitions(review),
+    ...definitions(review, components),
     ...patterns(sources.approved, "approved", components),
     ...patterns(sources.scope, "scope", components),
   ]) {
@@ -41,18 +40,19 @@ export function designSuggestions(review: Review): Suggestion[] {
   return [...suggestions.values()];
 }
 
-function sampleFrames({ approvals, targets, frame, excerpt, approval }: Review) {
+function sampleFrames({ approvals, targets, frame, excerpt }: Review) {
   const approved: Sample[] = [];
   const scope: Sample[] = [];
   const recent = approvals.slice(-24).reverse();
   const candidates = new Set([...recent.map((a) => a.nodeId), ...targets.map((t) => t.id)]);
+  const approvalOf = new Map(approvals.map((a) => [a.nodeId, a]));
 
   for (const id of candidates) {
     const node = frame(id);
 
     if (node?.kind !== "frame") continue;
 
-    const state = approvalState(node, recent.find((a) => a.nodeId === id) ?? approval(id));
+    const state = approvalState(node, approvalOf.get(id));
 
     if (state === "changed") continue;
 
@@ -78,7 +78,10 @@ const slots = [
   ["radius", ["--radius", "--radius-md", "--radius-base"]],
 ] as const;
 
-function definitions({ design, designRevision, library, definitions }: Review): Suggestion[] {
+function definitions(
+  { design, designRevision, library, definitions }: Review,
+  components: Set<string>,
+): Suggestion[] {
   const evidence = { kind: "system", revision: designRevision } as const;
   const suggestions: Suggestion[] = [];
   const css = design.tokens;
@@ -120,9 +123,9 @@ function definitions({ design, designRevision, library, definitions }: Review): 
     });
   }
 
-  const tag = design.components
-    .slice(0, 256)
-    .find((c) => /^x-(button-primary|primary-button|primary-action)$/.test(c.tag))?.tag;
+  const tag = [...components].find((name) =>
+    /^x-(button-primary|primary-button|primary-action)$/.test(name),
+  );
 
   if (tag) {
     const component = local.find((n) => n.kind === "component" && componentTag(n.name) === tag);
@@ -154,22 +157,16 @@ function patterns(frames: Sample[], kind: FrameKind, components: Set<string>): S
   }
 
   const minimum = kind === "scope" ? 2 : 1;
+  const label = kind === "scope" ? "frames in scope" : "approved frames";
 
-  return [...votes.values()].flatMap(({ rule, frames: matches }) => {
-    if (matches.length < minimum || matches.length <= frames.length / 2) return [];
-
-    const count = matches.length + " of " + frames.length;
-
-    return [
-      {
-        rule,
-        reason:
-          count + (kind === "approved" ? " approved frames" : " frames in scope") + " · source",
-        links: matches.map(link),
-        evidence: { kind, frames: matches.map(({ id, rev }) => ({ id, rev })) },
-      },
-    ];
-  });
+  return [...votes.values()]
+    .filter((vote) => vote.frames.length >= minimum && vote.frames.length > frames.length / 2)
+    .map((vote) => ({
+      rule: vote.rule,
+      reason: `${vote.frames.length} of ${frames.length} ${label} · source`,
+      links: vote.frames.map(link),
+      evidence: { kind, frames: vote.frames.map(({ id, rev }) => ({ id, rev })) },
+    }));
 }
 
 function observations(source: string, components: Set<string>): DesignRule[] {
@@ -200,16 +197,13 @@ function styleRules(html: string): DesignRule[] {
   ]
     .map((m) => m[1] || m[2])
     .join(";");
-  const row =
+  const height = Number(
     /<(?:tr\b|li\b|[^>]{1,120}\brole=["']row["'])[^>]{0,500}(?<![-\w])height\s*:\s*(\d{1,3})px/i.exec(
       html,
-    );
+    )?.[1],
+  );
 
-  if (row && Number(row[1]) > 0) {
-    const value = Number(row[1]);
-
-    rules.push({ key: "rowHeight", value }, densityFor(value));
-  }
+  if (height > 0) rules.push(...rowRules(height));
 
   for (const [property, key] of [
     ["gap", "gap"],
@@ -225,10 +219,10 @@ function styleRules(html: string): DesignRule[] {
     if (values[0] && values.every((v) => v === values[0])) rules.push({ key, value: values[0] });
   }
 
-  const color = /\bbackground(?:-color)?\s*:\s*(#[\da-f]{6})\b/i.exec(styles)?.[1];
+  const color = /\bbackground(?:-color)?\s*:\s*(#[\da-f]{6})\b/i.exec(styles)?.[1].toLowerCase();
 
-  if (color && new Set(color.toLowerCase().match(/[\da-f]{2}/g)).size > 1)
-    rules.push({ key: "accentColor", value: color.toLowerCase() });
+  if (color && new Set(color.match(/[\da-f]{2}/g)).size > 1)
+    rules.push({ key: "accentColor", value: color });
 
   return rules;
 }
