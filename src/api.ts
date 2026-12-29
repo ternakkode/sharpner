@@ -39,3 +39,6 @@ export function colorFor(id: string) {
   for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) % 360;
   return `hsl(${h} 75% 68%)`;
 }
+
+export const localChat = () =>
+  location.protocol === "http:" && ["localhost", "127.0.0.1"].includes(location.hostname);

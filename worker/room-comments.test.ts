@@ -178,3 +178,39 @@ describe("deleting comments", () => {
     expect(() => room.deleteCommentReply("file", thread.id, "missing", human, true)).toThrow("Reply not found");
   });
 });
+
+describe("Chat turns", () => {
+  it("saves the reply and the design once, rejects competing messages and keeps unpinned history", async () => {
+    const { room, wake, pageId } = fixture();
+    const thread = room.createComment("file", { pageId, nodeId: null, x: 0, y: 0, unpinned: true }, "Make a card", human);
+    const reply = { pageId, threadId: thread.id, revision: thread.revision, targets: [], summary: "Created a card" };
+    const turn = (id: string) => room.apply("file", "http://127.0.0.1", [
+      { t: "node.put", id, node: { pageId, kind: "frame", source: "<h1>Card</h1>" } },
+    ], agent, reply);
+    await turn("card");
+    await expect(turn("duplicate")).rejects.toThrow("conversation changed");
+    const persisted = wake();
+    expect(persisted.nodes().map(n => n.id)).toEqual(["card"]);
+    expect(persisted.comment(thread.id)).toMatchObject({
+      anchor: { unpinned: true }, messages: [{ author: human }, { author: agent, body: reply.summary }],
+    });
+  });
+
+  it("refuses a stale selection and rolls back an agent reply if any edit fails", async () => {
+    const { room, apply, pageId, broadcasts } = fixture();
+    await apply([{ t: "node.put", id: "card", node: { pageId, kind: "frame", source: "Before" } }]);
+    const thread = room.createComment("file", { pageId, nodeId: "card", x: 8, y: 10 }, "Update it", human);
+    const reply = { pageId, threadId: thread.id, revision: 1, targets: [{ id: "card", rev: room.node("card")!.rev }], summary: "Done" };
+    await apply([{ t: "node.put", id: "card", node: { source: "Newer" } }]);
+    broadcasts.length = 0;
+    const turn = (source: string) => room.apply("file", "http://127.0.0.1", [
+      { t: "node.put", id: "card", node: { source } },
+    ], agent, reply);
+    await expect(turn("Stale")).rejects.toThrow("selection changed");
+    reply.targets[0]!.rev = room.node("card")!.rev;
+    await expect(turn("x".repeat(1_000_001))).rejects.toThrow("Source exceeds");
+    expect(room.node("card")!.source).toBe("Newer");
+    expect(room.comment(thread.id).messageCount).toBe(1);
+    expect(broadcasts).toEqual([]);
+  });
+});

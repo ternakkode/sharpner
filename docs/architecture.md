@@ -12,7 +12,8 @@ Durable Object to serialize edits and fan out changes.
 | `src/Home.tsx` | Workspace file grid, search, and agent connection |
 | `src/search.ts` | Search matching: files by name and library name, pages by name, description and section |
 | `src/Editor.tsx` | File lifecycle, page organization, sharing, and presence |
-| `src/Comments.tsx` | Canvas feedback list, thread conversations, and comment composition with `@` mentions |
+| `src/Comments.tsx`, `src/chat.ts` | Chat, pinned conversations, selection context, history and mentions |
+| `tools/agent/`, `worker/local-agent.ts` | Local Vite server, ACP adapters and conditional FileRoom writes |
 | `src/Notifications.tsx` | The mention bell on Home and in the file, backed by `src/notification-store.ts` |
 | `src/presence.ts` | Active member grouping across tabs and pages |
 | `shared/design-system.ts` | Brand validation and token metadata for canvas specimens |
@@ -231,6 +232,35 @@ Back and Forward restore the linked page and selection. Deleted targets fall
 back to an existing page, and selection is always limited to nodes on that page.
 Links without a target retain the remembered-page behavior.
 
+## Local Chat
+
+The editor saves the member's message through the comment routes, then posts
+the file, page, thread revision, provider and target revisions to `/api/agent/chat`.
+A page conversation stores `unpinned: true` in the anchor JSON and contributes
+no pin to navigation bounds. Old anchors remain pinned. History and replies
+use the same member-only broadcasts as comments.
+
+The Vite dev and preview middleware accepts JSON from the same HTTP origin
+on the loopback socket. It rejects forwarded requests. Keep the port private.
+The Worker route `/api/files/:id/local-agent` runs behind both guards, requires
+the numeric loopback host and a local agent header, and refuses Origin and
+Sec-Fetch-Site headers. Local processes on the machine are trusted.
+
+Each turn starts a fresh ACP session in a temporary directory with an empty
+server list. The bridge reads Codex's configured server list to disable those
+entries for this turn. It requests read-only Codex and disables shell tools.
+Claude Code receives an empty tool list and strict server configuration.
+The ACP client grants no permissions. The CLI handles sign-in. No Sharpner
+MCP calls carry the chat, designs or edits.
+
+The provider receives up to 16 messages, up to 20 targeted sources, tokens and
+referenced components. The request fits within 200,000 serialized characters.
+The bridge accepts a reply, ordered exact replacements and up to six new frames.
+It binds replacements to target indices and generates new frame IDs on the Worker.
+FileRoom checks the conversation and target revisions inside the same transaction
+that writes the agent reply and edits. The normal sync updates all open canvases.
+A stop before submission discards partial output. A committed turn stays saved.
+
 ## Identity and access
 
 The collaboration notch displays a compact avatar stack for connected members, grouped
@@ -290,7 +320,7 @@ sandboxed design. `vite.config.ts` reads `ALLOWED_HOSTS` when it starts or build
 `wrangler.jsonc`, and passes it, in lower case, to both Vite's own host check and the Worker. A proxy in front must pass the
 original `Host` on. The app listens on `127.0.0.1:5199`. Static files are served without the guard; they hold no designs.
 
-View links use a random 256-bit capability in `/s/:token`, enabled or revoked from file options. Migration `0003` adds the per-file share token. Member sockets accept presence and source reads; the canvas is view only in the browser, and a stray edit message is refused with a fresh `init`. Agents change the canvas through MCP. Anonymous viewer sockets accept source reads only, omit member identities and presence, and recheck token access on connection and source requests. Revocation fences upgrades already in flight as well as closing accepted sockets. Anyone holding an enabled link can view the file's design content and inherited design system. A link limits what the interface shows, not who gets in: its holder can also open the app itself.
+View links use a random 256-bit capability in `/s/:token`, enabled or revoked from file options. Migration `0003` adds the per-file share token. Member sockets accept presence and source reads; the canvas is view only in the browser, and a stray edit message is refused with a fresh `init`. Agents change the canvas through local Chat or MCP. Anonymous viewer sockets accept source reads only, omit member identities and presence, and recheck token access on connection and source requests. Revocation fences upgrades already in flight as well as closing accepted sockets. Anyone holding an enabled link can view the file's design content and inherited design system. A link limits what the interface shows, not who gets in: its holder can also open the app itself.
 
 ## Decisions
 

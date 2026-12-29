@@ -7,7 +7,7 @@
 **A shared canvas for people and coding agents.**
 
 Give your agent room to design. Browse the result, select screens to point your
-agent at, and comment on an infinite canvas. Only agents change the canvas. The designs are HTML, the changes are live,
+agent at, and chat on an infinite canvas. Only agents change the canvas. The designs are HTML, the changes are live,
 and the whole app runs on your own machine.
 
 [Run it](#run-it) · [Connect an agent](docs/agents.md) · [Contribute](CONTRIBUTING.md) · [Original project](https://github.com/Royal-lobster/sharpner)
@@ -58,13 +58,26 @@ open internet.
 
 ## The design loop
 
-1. Create a file and connect a coding agent over MCP.
-2. Ask it to explore a screen, a flow, or a design system.
-3. Pan around the canvas, compare directions, and pin comments where something needs attention.
-4. The agent edits the same file. Your team sees the changes as they happen.
+1. In local Sharpner, create a file and open **Chat** beside Share, or press **C**.
+2. Choose **Codex CLI** or **Claude Code**. Send “Create a café loyalty card with eight stamps.”
+3. Select the card and send “Make the background indigo.” The agent edits it in place.
+4. Keep chatting, switch agents, or open **Chat history** to resume a conversation.
 
-The canvas stays small and focused: pages, navigation, selection, and organization.
-Agents write the designs and inspect their rendered screenshots.
+Chat uses the selected provider's login on the machine running Sharpner. Sign in
+to that CLI once if needed. The ACP adapters come with the project. Chat needs
+no Sharpner MCP setup. Provider usage counts against your account.
+
+With no selection, Chat works on the current page. Select frames, components,
+token sheets or sections to narrow the request. Use **Pin a chat** for a specific
+spot. Changing a component or token sheet can affect other designs that use it.
+Chat shares messages with members of the file and sends the latest 16 messages,
+target sources and relevant design system context to the chosen provider.
+Changes apply automatically. **Stop** cancels a pending turn. A saved message
+stays in history even if you stop the agent. Use **Retry** after a failed turn.
+
+Chat runs on local HTTP at `127.0.0.1` or `localhost` with `pnpm start` or
+`pnpm dev`. Keep that port private. A remote deployment retains Comments.
+View links show the designs without chats.
 
 ## Room to think
 
@@ -116,9 +129,9 @@ and scripted motion beside the design. Each viewer plays one design at a time, w
 Reset and Stop controls; temporary input stays local. Read about
 [interaction playback](docs/interaction-playback.md).
 
-## Bring your agent
+## Optional MCP connection
 
-Open **Connect an agent**, copy the setup prompt, and paste it into your coding
+For external agents, open **MCP setup** (or **Connect an agent** on a remote host), copy the setup prompt, and paste it into your coding
 agent. It configures the connection for its client and checks it. For Claude Code,
 this is the whole setup:
 

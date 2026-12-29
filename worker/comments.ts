@@ -1,5 +1,6 @@
-import { commentBody, commentAnchor } from "./comment-schema";
+import { commentBody, chatAnchor } from "./comment-schema";
 import { commentPoint } from "../shared/comments";
+import type { ChatTurn } from "../shared/agent";
 import type { Rect } from "../shared/layout";
 import type { Actor, CanvasNode, CommentAnchor, CommentDetail, CommentMessage, CommentThread } from "../shared/types";
 
@@ -30,7 +31,7 @@ export class Comments {
   }
 
   create(anchor: CommentAnchor, body: string, author: Actor, mentions: Actor[] = []): CommentDetail {
-    anchor = commentAnchor.parse(anchor);
+    anchor = chatAnchor.parse(anchor);
     body = commentBody.parse(body);
     const now = Date.now();
     const number = this.sql.exec<{ n: number }>(`INSERT INTO meta(k, v) VALUES ('commentNumber', '1')
@@ -46,9 +47,12 @@ export class Comments {
     return { ...thread, messages: [message] };
   }
 
-  reply(id: string, body: string, author: Actor, mentions: Actor[] = []): CommentDetail {
+  reply(id: string, body: string, author: Actor, mentions: Actor[] = [], turn?: ChatTurn): CommentDetail {
     body = commentBody.parse(body);
     const thread = this.get(id);
+    if (turn && (thread.revision !== turn.revision || thread.anchor.pageId !== turn.pageId || thread.messages.at(-1)?.author.agent)) {
+      throw new Error("This conversation changed. Send a new message to continue.");
+    }
     if (thread.messages.length >= 200) throw new Error("This thread is full. Start a new comment to continue.");
     const message: CommentMessage = { id: crypto.randomUUID(), author, body, createdAt: Date.now(), ...mentioning(mentions) };
     thread.messages.push(message);

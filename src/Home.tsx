@@ -1,7 +1,7 @@
 import { NotificationBell } from "./Notifications";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Me } from "./App";
-import { api, timeAgo, type FileSummary } from "./api";
+import { api, localChat, timeAgo, type FileSummary } from "./api";
 import { Link, navigate } from "./router";
 import { askConfirm, askText } from "./dialog";
 import { toast } from "./toast";
@@ -22,6 +22,7 @@ export function Home({ me }: { me: Me }) {
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [view, setView] = useState<"all" | "libraries">("all");
+  const chat = localChat();
   const [agentOpen, setAgentOpen] = useState(false);
   const [AgentSettings, setAgentSettings] = useState<typeof import("./AgentSettings").AgentSettings | null>(null);
   const [agentLoading, setAgentLoading] = useState(false);
@@ -103,8 +104,8 @@ export function Home({ me }: { me: Me }) {
         <span className="home-header-divider" aria-hidden>/</span>
         <span className="workspace-name">{current.name}</span>
         <div className="home-header-actions">
-          <Button variant="secondary" className="connect-agent" onClick={(e) => void openAgent(e.currentTarget)} aria-disabled={agentLoading} aria-busy={agentLoading} aria-label="Connect an agent" title="Connect an agent">
-            {agentLoading ? <Spinner aria-hidden /> : <IconTerminal2 aria-hidden />}<span className="connect-agent-label">Connect agent</span>
+          <Button variant="secondary" className="connect-agent" onClick={(e) => void openAgent(e.currentTarget)} aria-disabled={agentLoading} aria-busy={agentLoading} aria-label={chat ? "MCP setup" : "Connect an agent"} title={chat ? "MCP setup" : "Connect an agent"}>
+            {agentLoading ? <Spinner aria-hidden /> : <IconTerminal2 aria-hidden />}<span className="connect-agent-label">{chat ? "MCP setup" : "Connect agent"}</span>
           </Button>
           <NotificationBell />
         </div>
@@ -137,12 +138,12 @@ export function Home({ me }: { me: Me }) {
                 <EmptyHeader>
                   <EmptyMedia variant="icon">{query ? <IconSearch aria-hidden /> : view === "libraries" ? <IconLibrary aria-hidden /> : <IconFile aria-hidden />}</EmptyMedia>
                   <EmptyTitle role="heading" aria-level={2}>{query ? "No files match" : view === "libraries" ? "No shared libraries yet" : "Start with a file"}</EmptyTitle>
-                  <EmptyDescription>{query ? `No file or library in ${current.name} matches “${query.trim()}”.` : view === "libraries" ? "When a file uses another file’s design system, that file shows up here." : "Create one, then ask your agent to design in it. Everyone in the workspace sees changes live."}</EmptyDescription>
+                  <EmptyDescription>{query ? `No file or library in ${current.name} matches “${query.trim()}”.` : view === "libraries" ? "When a file uses another file’s design system, that file shows up here." : chat ? "Create a file, then open Chat to design with Codex CLI or Claude Code." : "Create one, then ask your agent to design in it. Everyone in the workspace sees changes live."}</EmptyDescription>
                 </EmptyHeader>
                 {(query || view === "all") && <EmptyContent>
                   {query ? <Button variant="secondary" size="lg" onClick={() => setQuery("")}>Clear search</Button> : <div className="flex flex-wrap justify-center gap-3">
                     <Button size="lg" onClick={newFile}><IconPlus aria-hidden />New file</Button>
-                    <Button variant="secondary" size="lg" onClick={(e) => void openAgent(e.currentTarget)} aria-disabled={agentLoading} aria-busy={agentLoading}>{agentLoading ? <Spinner aria-hidden /> : <IconTerminal2 aria-hidden />}Connect an agent</Button>
+                    {!chat && <Button variant="secondary" size="lg" onClick={(e) => void openAgent(e.currentTarget)} aria-disabled={agentLoading} aria-busy={agentLoading}>{agentLoading ? <Spinner aria-hidden /> : <IconTerminal2 aria-hidden />}Connect an agent</Button>}
                   </div>}
                 </EmptyContent>}
               </Empty>

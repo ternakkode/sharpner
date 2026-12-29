@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import { IconCheck as Check, IconChevronDown as ChevronDown, IconFileText as FileText, IconLayoutGrid, IconLink as Link2, IconPencil as Pencil, IconSparkles, IconComponents, IconKeyboard, IconMessageCircle, IconPlayerPlay, IconEye, IconEyeOff, IconSearch } from "@tabler/icons-react";
-import { api, HttpError, type FileInfo, type User, type Workspace } from "./api";
+import { api, localChat, HttpError, type FileInfo, type User, type Workspace } from "./api";
 import { Avatar } from "./Avatar";
 import { CommentsPanel } from "./Comments";
 import { ApprovalButton, DesignDates } from "./Approval";
@@ -117,6 +117,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   // A marquee commits to the URL on release; until then the selection toolbar follows what it covers.
   const [marqueeSelection, setMarqueeSelection] = useState<string[] | null>(null);
   const [open, setOpen] = useState<"pages" | "file" | "share" | "people" | null>(null);
+  const chat = !readOnly && localChat();
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [commentMode, setCommentMode] = useState(false);
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
@@ -161,9 +162,20 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
     document.addEventListener("visibilitychange", hide);
     return () => document.removeEventListener("visibilitychange", hide);
   }, []);
+  useEffect(() => {
+    if (!chat) return;
+    if (activeCommentId && room.comments.get(activeCommentId)?.anchor.pageId !== page?.id) setActiveCommentId(null);
+    if (draftComment && draftComment.pageId !== page?.id) setDraftComment(null);
+  }, [page?.id]);
   const closeComments = () => { setCommentsOpen(false); commentsTrigger.current?.focus({ preventScroll: true }); };
-  // The tool, C and the panel's Add a comment always ask for a spot. An unposted draft is not reopened in its old
-  // spot: that sent the canvas back to a design the member had left, and their next click there selected instead.
+  const openChat = () => {
+    setUiHidden(false);
+    setCommentsOpen(true);
+    setCommentMode(false);
+    setOpen(null);
+    document.querySelector<HTMLTextAreaElement>("#comments-panel textarea")?.focus({ preventScroll: true });
+  };
+  // Starting another pin moves an unposted draft instead of reopening it in its old spot.
   // The click moves the draft and keeps its text (see draftKey in Comments.tsx).
   const startComment = () => {
     setActiveCommentId(null); setOpen(null);
@@ -172,7 +184,9 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   const selectComment = (thread: CommentThread | null) => {
     setActiveCommentId(thread?.id ?? null); setCommentMode(false); setCommentsOpen(true);
     if (thread?.anchor.nodeId && room.nodes.get(thread.anchor.nodeId)?.kind === "component") setHideComponents(false);
-    if (thread) { selectPage(thread.anchor.pageId); setCommentFocus((f) => ({ id: thread.id, request: (f?.request ?? 0) + 1 })); }
+    if (thread && (!chat || thread.anchor.pageId !== page?.id)) selectPage(thread.anchor.pageId);
+    if (thread && !thread.anchor.unpinned) setCommentFocus((f) => ({ id: thread.id, request: (f?.request ?? 0) + 1 }));
+    else setCommentFocus(null);
   };
 
   // A notification links to `?comment=<thread>`: open that thread once the file has loaded, then drop the parameter.
@@ -198,7 +212,9 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
         if (!playable || commentMode || room.status !== "open" || (event.target as HTMLElement).closest?.("button,a,select,[role=button]")) return;
         event.preventDefault(); setInteractionId(playable);
       } else if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key.toLowerCase() === "c") {
-        event.preventDefault(); startComment();
+        event.preventDefault();
+        if (chat) openChat();
+        else startComment();
       }
     };
     window.addEventListener("keydown", key);
@@ -248,7 +264,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
         {page ? (
           <Canvas key={page.id} room={room} fileId={file.id} pageId={page.id} selection={liveSelection} selectionFocus={selectionFocus} onSelect={selectNodes} onMarqueeSelection={setMarqueeSelection} readOnly={readOnly} hideComponents={hidingComponents}
             interactionId={playbackValid ? interactionId : null} onInteract={setInteractionId}
-            commentMode={commentMode} onCommentMode={readOnly ? undefined : (on) => on ? startComment() : setCommentMode(false)}
+            commentMode={commentMode} chatOpen={chat && commentsShown} onChat={chat ? openChat : undefined} onCommentMode={readOnly ? undefined : (on) => on ? startComment() : setCommentMode(false)}
             activeCommentId={activeCommentId} commentFocus={commentFocus} onOpenComment={selectComment} draftComment={commentsOpen ? draftComment : null}
             onPlaceComment={(anchor) => { setDraftComment(anchor); setActiveCommentId(null); setCommentMode(false); setCommentsOpen(true); }} />
         ) : (
@@ -257,7 +273,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
         {!readOnly && commentMode ? (
           <div className={cn("comment-placement", narrow ? "floaty" : "notch notch-t")} role="status">
             <IconMessageCircle className="size-4 flex-none text-faint" aria-hidden />
-            <span>Click a spot to leave a comment</span>
+            <span>{chat ? "Click a spot to start a chat" : "Click a spot to leave a comment"}</span>
             <Button variant="ghost" size="sm" onClick={() => setCommentMode(false)}>Cancel</Button>
           </div>
         ) : working.length > 0 && (
@@ -272,7 +288,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
         {!readOnly && !commentMode && !interactionId && selected.length > 0 && (
           <div className="selection-bar floaty" role="toolbar" aria-label="Selection" key={selected.length > 1 ? "many" : "one"} onKeyDown={stop}>
             <span className="selection-name" title={selected.length === 1 ? selected[0]!.name : undefined}>{selected.length === 1 ? selected[0]!.name : `${selected.length} selected`}</span>
-            <span className="selection-agents">visible to agents</span>
+            {!chat && <span className="selection-agents">visible to agents</span>}
             {selected.length === 1 && <DesignDates node={selected[0]!} />}
             {selected.length === 1 && <ApprovalButton room={room} node={selected[0]!} />}
             {playable && <Tooltip><TooltipTrigger asChild>
@@ -283,7 +299,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
           </div>
         )}
       </main>
-      {!readOnly && <CommentsPanel room={room} userId={user.id} owner={meta.workspace.role === "owner"} open={commentsShown} activeId={activeCommentId} draft={draftComment}
+      {!readOnly && <CommentsPanel chat={chat && page ? { fileId: file.id, page, selection: selected, focus: focusNodes } : undefined} room={room} userId={user.id} owner={meta.workspace.role === "owner"} open={commentsShown} activeId={activeCommentId} draft={draftComment}
         onSelect={selectComment} onNew={startComment} onClose={closeComments} onCancelDraft={() => setDraftComment(null)} />}
       {/* Keyboard interaction with the notches and their panels (portaled, but still React children) must not select, delete, or pan the canvas. */}
       {uiHidden ? <div className="editor-notch editor-navigation notch notch-tl" onKeyDown={stop}>
@@ -371,10 +387,11 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
             </div>}
           </DockPanel>
           <NotificationBell size="lg" className="dock-button" side="bottom" onOpenChange={(next) => { if (next) setOpen(null); }} />
-          <Button ref={commentsTrigger} variant="ghost" size="lg" className="dock-button dock-comments-button" aria-label={`Comments, ${openComments} open`} aria-pressed={commentsOpen || commentMode}
+          <Button ref={commentsTrigger} variant="ghost" size="lg" className="dock-button dock-comments-button" aria-label={chat ? "Chat" : `Comments, ${openComments} open`} aria-pressed={commentsOpen || commentMode}
             aria-expanded={commentsShown} aria-controls="comments-panel"
-            title="Comments (C to add)" onClick={() => { setCommentsOpen((value) => !value); setCommentMode(false); setOpen(null); }}>
-            <IconMessageCircle aria-hidden /><span className="dock-comments-count">{openComments > 99 ? "99+" : openComments || ""}</span>
+            onKeyDown={e => { if (chat && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "c") { e.preventDefault(); openChat(); } }}
+            title={chat ? "Chat (C)" : "Comments (C to add)"} onClick={() => { setCommentsOpen((value) => !value); setCommentMode(false); setOpen(null); }}>
+            <IconMessageCircle aria-hidden /><span className="dock-comments-count">{chat ? "Chat" : openComments > 99 ? "99+" : openComments || ""}</span>
           </Button>
           <DockPanel label="Share" open={open === "share"} onOpenChange={toggle("share")} className="dock-share" side="bottom" align="end"
             trigger={
@@ -397,7 +414,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
               <dt>Fit</dt><dd>Fit button, or double-tap a design</dd>
               <dt>Interact</dt><dd>{readOnly ? "Try a design’s clicks and typing" : "Tap a selected design"}; Stop returns to the canvas</dd>
             </dl>
-            {!readOnly && <p>The canvas is view only. Ask an agent to add, move or remove designs.</p>}
+            {!readOnly && <p>{chat ? "Open Chat to create a frame or change selected designs." : "The canvas is view only. Ask an agent to add, move or remove designs."}</p>}
           </div>
           <div className="keyboard-help">
             <dl>
@@ -408,10 +425,10 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
               <dt>Interact</dt><dd>{readOnly ? "Try a design’s clicks and typing" : <><Kbd>Enter</Kbd>, or click a selected design</>}; <Kbd>Esc</Kbd> stops, Reset starts again</dd>
               {!readOnly && <>
                 <dt>Select</dt><dd>Click, ⇧ click, ⇧ drag, to show designs to agents</dd>
-                <dt>Comment</dt><dd><Kbd>C</Kbd>, then click a spot</dd>
+                <dt>{chat ? "Chat" : "Comment"}</dt><dd><Kbd>C</Kbd>{!chat && ", then click a spot"}</dd>
               </>}
             </dl>
-            {!readOnly && <p>The canvas is view only. Ask an agent to add, move or remove designs.</p>}
+            {!readOnly && <p>{chat ? "Open Chat to create a frame or change selected designs." : "The canvas is view only. Ask an agent to add, move or remove designs."}</p>}
           </div>
         </div>
       </ResponsiveDialog>

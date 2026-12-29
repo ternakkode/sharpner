@@ -107,7 +107,7 @@ Use stable handles, never coordinates or tab order:
 - Routes: `/` (workspace home), `/f/<fileId>?page=<pageId>&node=<nodeId>` (file
   canvas), `/s/<shareToken>` (share link viewer).
 - ARIA names from `src/`: navigation `File and pages` and `Collaboration`,
-  toolbar `Zoom`, buttons `Share file`, `Comments, <n> open`, `Add a comment`,
+  toolbar `Zoom`, buttons `Share file`, `Chat`, `Pin a chat`, `Chat history`,
   `Zoom to fit`, `File menu for <file name>`.
 - Canvas data: `.canvas[data-ready]` after the first camera fit,
   `[data-frame="<nodeId>"]` for each frame, `.frame-label`, and

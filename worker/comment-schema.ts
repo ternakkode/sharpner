@@ -9,6 +9,7 @@ export const commentAnchor = z.object({
 });
 /** Member ids the body tags as `@Name`. Ids outside the file's workspace are dropped. */
 export const commentMentions = z.array(z.string().min(1)).max(MAX_MENTIONS).optional();
-export const newComment = z.object({ anchor: commentAnchor, body: commentBody, mentions: commentMentions });
+export const chatAnchor = commentAnchor.extend({ unpinned: z.boolean().optional() });
+export const newComment = z.object({ anchor: chatAnchor, body: commentBody, mentions: commentMentions });
 export const commentReply = z.object({ body: commentBody, mentions: commentMentions });
 export const commentResolution = z.object({ resolved: z.boolean() });

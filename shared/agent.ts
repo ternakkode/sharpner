@@ -1,0 +1,24 @@
+import type { CanvasNode, DesignSystem } from "./types";
+
+export const providers = { codex: "Codex CLI", claude: "Claude Code" };
+export type Provider = keyof typeof providers;
+
+export type Target = Pick<CanvasNode, "id" | "rev">;
+export type DesignSource = Target &
+  Pick<CanvasNode, "kind" | "name" | "width" | "height"> & { source: string };
+export type ChatTurn = { threadId: string; revision: number; pageId: string };
+export type AgentReply = ChatTurn & { summary: string; targets: Target[] };
+export type SelectionContext = {
+  nodes: DesignSource[];
+  design: DesignSystem;
+  page: string;
+  messages: { author: string; body: string }[];
+  pin?: { x: number; y: number };
+};
+export type SourceChange = Target & { source: string };
+
+export const maxTargets = 20;
+
+export function hasSource(kind: CanvasNode["kind"]): boolean {
+  return kind === "frame" || kind === "component" || kind === "tokens";
+}
