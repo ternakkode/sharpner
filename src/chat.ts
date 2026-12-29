@@ -60,6 +60,7 @@ type Failure = Attempt & { message: string };
 
 type ChatResult = {
   created: string[];
+  summary: string;
   imagesSkipped?: boolean;
   screenshot?: string;
   draft?: object;
@@ -74,7 +75,7 @@ type Chat = {
   pending: string | null;
   failure: Failure | null;
   choose: (next: Provider) => void;
-  run: (thread: Attempt, scope: Scope) => Promise<void>;
+  run: (thread: Attempt, scope: Scope, signal?: AbortSignal) => Promise<string | undefined>;
   stop: () => void;
 };
 export function useChat(context: ChatContext | undefined, draft: string): Chat {
@@ -95,10 +96,12 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
   current.current = context;
   useEffect(() => () => request.current?.abort(), []);
 
-  const run = async ({ id, revision }: Attempt, scope: Scope) => {
+  const run = async ({ id, revision }: Attempt, scope: Scope, voice?: AbortSignal) => {
     if (!context || request.current || scope.error) return;
 
     const controller = new AbortController();
+
+    const signal = voice ? AbortSignal.any([controller.signal, voice]) : controller.signal;
 
     request.current = controller;
     setReferences({ draft: id, ids: included });
@@ -109,7 +112,7 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
     try {
       const result = await api<ChatResult>("/agent/chat", {
         method: "POST",
-        signal: controller.signal,
+        signal,
         json: {
           fileId,
           pageId: page.id,
@@ -121,6 +124,7 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
         },
       });
 
+      signal.throwIfAborted();
       setInspection({
         id,
         revision: revision + 1,
@@ -139,11 +143,13 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
       ) {
         current.current.focus(result.created);
       }
+
+      return result.summary;
     } catch (e) {
       setFailure({
         id,
         revision,
-        message: controller.signal.aborted ? "Stopped." : (e as Error).message,
+        message: signal.aborted ? "Stopped." : (e as Error).message,
       });
     } finally {
       request.current = null;

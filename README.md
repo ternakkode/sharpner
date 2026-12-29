@@ -76,6 +76,21 @@ applicable saved rules and up to two unchanged approved examples to the chosen
 provider. The examples are read only. Even a blank page can use the file's
 components and its library.
 
+Choose **References** to save a link, screenshot or note in this file. Pick the
+aspect to borrow, then **Include** up to three examples for the next turn.
+Sharpner sends selected links and notes to your agent and attaches screenshots
+when the agent supports images. It never opens pasted links. To enable optional
+Mobbin search, set `MOBBIN_API_KEY` in the local server environment. Searches
+send your query to Mobbin and may use paid credits.
+
+With Codex CLI selected, choose **Voice** to speak a request. If the CLI can't
+start isolated voice, **Use browser speech** lets the browser transcribe instead.
+This can send audio to the browser's speech service. Chat saves each final
+transcript and sends it to Codex with the same selection and references as a
+typed request. The browser reads the saved reply aloud when playback is
+available. Use **Mute** to pause input, **Skip** to interrupt playback or
+**End** to stop the session.
+
 Chat checks up to six changed designs offline in local Chromium. Set `CHROME_BIN`
 to its executable if Sharpner cannot find it. Checks skip authored scripts,
 network resources and interactions. New issues such as horizontal overflow can

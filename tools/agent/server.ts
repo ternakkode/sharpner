@@ -5,17 +5,24 @@ import { localFilePage } from "../../shared/references";
 import { chatRequest, localRequest } from "../../shared/chat-schema";
 import type { z } from "zod";
 import { mobbin } from "./mobbin";
+import { voiceRelay } from "./voice";
 import { askAgent } from "./acp";
 import { designPrompt, readEdits } from "./edits";
 
 export function localChat(): Plugin {
+  const voice = voiceRelay();
   const running = new Set<string>();
 
   function install(server: PreviewServer | ViteDevServer) {
     server.middlewares.use((req, res, next) => {
-      if (req.url !== "/api/agent/chat" && req.url !== "/api/agent/mobbin") return next();
+      if (
+        req.url !== "/api/agent/chat" &&
+        req.url !== "/api/agent/mobbin" &&
+        req.url !== "/api/agent/voice"
+      )
+        return next();
 
-      void handle(req, res, running);
+      void handle(req, res, running, voice);
     });
   }
 
@@ -43,7 +50,12 @@ function isLocalEditor(req: IncomingMessage) {
   );
 }
 
-async function handle(req: IncomingMessage, res: ServerResponse, running: Set<string>) {
+async function handle(
+  req: IncomingMessage,
+  res: ServerResponse,
+  running: Set<string>,
+  voice: ReturnType<typeof voiceRelay>,
+) {
   res.setHeader("Content-Type", "application/json");
   res.setHeader("Cache-Control", "no-store");
 
@@ -63,6 +75,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, running: Set<st
 
     if (req.url === "/api/agent/mobbin") {
       res.end(JSON.stringify(await mobbin(req, json, signal)));
+
+      return;
+    }
+
+    if (req.url === "/api/agent/voice") {
+      await voice(json, res).catch(() => {
+        if (!res.destroyed) res.writeHead(400).end(JSON.stringify({ error: "Voice unavailable." }));
+      });
 
       return;
     }
@@ -105,7 +125,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, running: Set<st
         signal,
       );
 
-      res.end(JSON.stringify({ ...result, screenshot, draft, imagesSkipped }));
+      res.end(
+        JSON.stringify({ ...result, summary: answer.summary, screenshot, draft, imagesSkipped }),
+      );
     } finally {
       running.delete(turn.threadId);
     }

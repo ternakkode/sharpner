@@ -123,6 +123,7 @@ it.skipIf(!localChromium())(
     expect(repair).toContain('"width":390');
     expect(repair).not.toContain("<slot>");
     expect(repair).not.toContain("testPNG");
+
     for (const call of askAgent.mock.calls) expect(call[3]).toEqual(context.references);
     expect(applied).not.toHaveProperty("referenceIds");
     expect(applied).toMatchObject({
@@ -132,6 +133,7 @@ it.skipIf(!localChromium())(
     });
     expect(applied.summary).toContain("Repaired and rechecked");
     expect(applied.summary).toContain("Raw color");
+    expect(result.summary).toBe(applied.summary);
     expect(result.screenshot).toMatch(/^\/9j/);
     expect(result.draft).toBeUndefined();
   },
@@ -146,6 +148,7 @@ it.skipIf(!localChromium())(
 
     expect(askAgent).toHaveBeenCalledTimes(2);
     expect(applied).toMatchObject({ changes: [], frames: [] });
+    expect(result.summary).toBe(applied.summary);
     expect(applied.summary).toContain("Unknown component <x-unknown>");
     expect(result.draft.changes[0].source).toContain("Bugs");
   },

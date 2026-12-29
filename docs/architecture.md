@@ -255,12 +255,27 @@ The ACP client grants no permissions. The CLI handles sign-in. No Sharpner
 MCP calls carry the chat, designs or edits.
 
 The provider receives up to 16 messages, up to 20 targeted sources, tokens,
-referenced components and file memory. The request fits within 200,000 serialized characters.
+referenced components and file memory. The serialized design context is capped at
+200,000 characters. Up to three selected references travel in separate ACP blocks.
+The local server reads them from the file's D1 records after checking the editor
+referrer. The same selection accompanies a repair. Reference images and renderer
+definitions stay out of the text prompt and the stored conversation.
 The bridge accepts a reply, ordered exact replacements and up to six new frames.
 It binds replacements to target indices and generates new frame IDs on the Worker.
 FileRoom checks the conversation, context and target revisions inside the same transaction
 that writes the agent reply and edits. The normal sync updates all open canvases.
 A stop before submission discards partial output. A committed turn stays saved.
+
+### Voice
+
+The loopback middleware accepts one capture at a time at `/api/agent/voice`.
+It starts an ephemeral Codex app-server process with isolated tools and accepts
+only the matching thread's final user transcript after receiving audio. The
+browser gets a capture ID and a transcript or a sanitized error. On disconnect
+or timeout the relay shuts down the process. Browser recognition is an explicit
+fallback when isolated realtime cannot start. Both paths use the typed Chat
+submission flow. Playback uses browser speech synthesis after FileRoom accepts
+the reply, including a failed visual check when the draft was held back.
 
 ### File memory
 
