@@ -33,9 +33,13 @@ export function topic(rule: DesignRule): string {
   }
 }
 
-export function densityFor(height: number): DesignRule {
-  return {
-    key: "density",
-    value: height <= 40 ? "compact" : height <= 56 ? "comfortable" : "spacious",
-  };
+/** A measured row height also implies a density. */
+export function rowRules(height: number): DesignRule[] {
+  return [
+    { key: "rowHeight", value: height },
+    {
+      key: "density",
+      value: height <= 40 ? "compact" : height <= 56 ? "comfortable" : "spacious",
+    },
+  ];
 }

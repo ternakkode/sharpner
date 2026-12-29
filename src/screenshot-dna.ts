@@ -1,4 +1,4 @@
-import { densityFor, type Suggestion } from "../shared/design-dna";
+import { rowRules, type Suggestion } from "../shared/design-dna";
 import type { DesignRule } from "../shared/memory";
 import type { Reference } from "../shared/references";
 
@@ -29,10 +29,7 @@ export function pixelSuggestions(id: string, pixels: Pixels): Suggestion[] {
 
   const height = repeatedPitch(pixels);
 
-  if (height) {
-    rules.push({ key: "rowHeight", value: height });
-    rules.push(densityFor(height));
-  }
+  if (height) rules.push(...rowRules(height));
 
   return rules.map((rule) => ({
     rule,

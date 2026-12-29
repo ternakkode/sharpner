@@ -1,5 +1,6 @@
-import { useState, type ReactElement } from "react";
+import { useState, type ComponentProps, type ReactElement } from "react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { sameRule, topic, type Suggestion } from "../shared/design-dna";
 import {
   ruleLabels,
@@ -83,7 +84,7 @@ export function DesignDNA({ fileId, data, disabled, refresh, save, edit }: Props
           disabled={disabled}
           save={save}
           edit={edit}
-          revision={revision}
+          stamp={stamp}
         />
       ))}
       {!!missing.length && (
@@ -116,10 +117,10 @@ export function DesignDNA({ fileId, data, disabled, refresh, save, edit }: Props
 type SampleProps = { suggestion: Suggestion };
 
 type SourceProps = SampleProps & Pick<Props, "fileId">;
-type RowProps = SourceProps & Pick<Props, "disabled" | "edit" | "save"> & { revision: number };
+type RowProps = SourceProps &
+  Pick<Props, "disabled" | "edit" | "save"> & { stamp: Pick<MemoryChange, "version" | "revision"> };
 
-function SuggestionRow({ suggestion, fileId, disabled, edit, save, revision }: RowProps) {
-  const stamp = { version: 1, revision } as const;
+function SuggestionRow({ suggestion, fileId, disabled, edit, save, stamp }: RowProps) {
   const { rule, evidence, reason } = suggestion;
   const choice = {
     rule,
@@ -217,61 +218,71 @@ function Sample({ suggestion: { rule, sample } }: SampleProps) {
   return sampleContent(key, value, length, sample);
 }
 
-function sampleContent(key: string, value: string, length?: number | string, sample?: string) {
-  const box = "flex h-11 items-center justify-center overflow-hidden rounded-md bg-muted";
+function Swatch({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      aria-hidden
+      className={cn(
+        "flex h-11 items-center justify-center overflow-hidden rounded-md bg-muted",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
 
+function sampleContent(key: string, value: string, length?: number | string, sample?: string) {
   switch (key) {
     case "primaryColor":
-      return <div aria-hidden className={box + " border"} style={{ backgroundColor: value }} />;
+      return <Swatch className="border" style={{ backgroundColor: value }} />;
     case "headingFont":
     case "bodyFont":
     case "textSize":
       return (
-        <div
-          aria-hidden
-          className={box + " text-xl"}
+        <Swatch
+          className="text-xl"
           style={{ fontFamily: sample, fontSize: key === "textSize" ? length : undefined }}
         >
           Aa
-        </div>
+        </Swatch>
       );
     case "spacing":
       return (
-        <div aria-hidden className={box} style={{ gap: length }}>
+        <Swatch style={{ gap: length }}>
           <div className="h-5 w-2 bg-foreground" />
           <div className="h-5 w-2 bg-foreground" />
-        </div>
+        </Swatch>
       );
     case "radius":
       return (
-        <div aria-hidden className={box}>
+        <Swatch>
           <div className="size-8 border-2 border-foreground" style={{ borderRadius: length }} />
-        </div>
+        </Swatch>
       );
     case "rowHeight":
     case "density":
       return (
-        <div aria-hidden className={box + " flex-col"} style={{ gap: rowGap(value) }}>
+        <Swatch className="flex-col" style={{ gap: rowGap(value) }}>
           {[1, 2, 3].map((i) => (
             <div key={i} className="h-1 w-8 bg-foreground" />
           ))}
-        </div>
+        </Swatch>
       );
     case "layout":
       return (
-        <div aria-hidden className={box}>
+        <Swatch>
           <div className={"grid w-9 gap-1 " + (value === "table" ? "" : "grid-cols-2")}>
             {[1, 2, 3, 4].map((i) => (
               <div key={i} className="h-1 rounded-sm bg-foreground" />
             ))}
           </div>
-        </div>
+        </Swatch>
       );
     default:
       return (
-        <div aria-hidden className={box}>
+        <Swatch>
           <span className="rounded bg-foreground px-2 text-background">Go</span>
-        </div>
+        </Swatch>
       );
   }
 }
@@ -284,33 +295,35 @@ function Screenshots({ fileId, change, disabled }: PickerProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  async function load(item?: Reference) {
+  async function run(task: () => Promise<void>) {
     setBusy(true);
     setError("");
 
     try {
-      if (!item) {
-        const list = await api<Reference[]>("/files/" + fileId + "/references", {
-          method: "POST",
-          json: { action: "list" },
-        });
-
-        setItems(list.filter((i) => i.image));
-
-        return;
-      }
-
-      const result = await inspectScreenshot(item);
-
-      setSelected(item.id);
-      change(result);
-
-      if (!result.length) setError("No clear accent or repeated rows in this image.");
+      await task();
     } catch {
       setError("Screenshot unavailable. Check References and refresh.");
     } finally {
       setBusy(false);
     }
+  }
+
+  async function list() {
+    const references = await api<Reference[]>("/files/" + fileId + "/references", {
+      method: "POST",
+      json: { action: "list" },
+    });
+
+    setItems(references.filter((i) => i.image));
+  }
+
+  async function analyze(item: Reference) {
+    const result = await inspectScreenshot(item);
+
+    setSelected(item.id);
+    change(result);
+
+    if (!result.length) setError("No clear accent or repeated rows in this image.");
   }
 
   return (
@@ -320,7 +333,7 @@ function Screenshots({ fileId, change, disabled }: PickerProps) {
         rules only.
       </p>
       {!items && (
-        <Button variant="secondary" onClick={() => load()} disabled={busy || disabled}>
+        <Button variant="secondary" onClick={() => run(list)} disabled={busy || disabled}>
           Choose a screenshot
         </Button>
       )}
@@ -334,7 +347,7 @@ function Screenshots({ fileId, change, disabled }: PickerProps) {
                 disabled={busy || disabled}
                 className="rounded border-2 border-transparent aria-pressed:border-foreground focus-visible:outline-2"
                 aria-pressed={selected === item.id}
-                onClick={() => load(item)}
+                onClick={() => run(() => analyze(item))}
               >
                 <img
                   className="h-16 w-full object-contain"
