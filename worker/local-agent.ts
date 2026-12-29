@@ -1,7 +1,6 @@
 import { Hono, type HonoRequest } from "hono";
-import { hasSource, providers, type SelectionContext } from "../shared/agent";
+import { providers } from "../shared/agent";
 import { localRequest } from "../shared/chat-schema";
-import { scopeDesign } from "../shared/component-scope";
 import type { Op } from "../shared/types";
 import { fileFor, room } from "./data";
 import { MEMBER } from "./member";
@@ -72,6 +71,7 @@ localAgent.post("/files/:id/local-agent", async (c) => {
       pageId,
       targets: body.targets,
       summary: body.summary,
+      contextRevision: body.contextRevision,
     });
 
     return c.json({ created: created.map((n) => n.id) });
@@ -89,27 +89,12 @@ localAgent.post("/files/:id/local-agent", async (c) => {
     return c.json({ error: "This conversation changed. Send a new message to continue." }, 409);
   }
 
-  const nodes = await Promise.all(
-    body.targets.map(async ({ id, rev }) => {
-      const node = await stub.node(id);
-
-      if (!node || node.rev !== rev || node.pageId !== pageId)
-        throw new Error("The selection changed. Try again with the current design.");
-
-      if (!hasSource(node.kind)) throw new Error("Select frames, components or token sheets.");
-
-      const { name, kind, width, height, source } = node;
-
-      return { id, rev, name, kind, width, height, source };
-    }),
-  );
-  const { tokens, components } = await stub.designSystem();
-  const design = scopeDesign(nodes.map((n) => n.source).join("\n"), { tokens, components });
-
   const messages = thread.messages
     .slice(-16)
     .map((m) => ({ author: m.author.agent ? "agent" : "member", body: m.body }));
   const pin = thread.anchor.unpinned ? undefined : { x: thread.anchor.x, y: thread.anchor.y };
 
-  return c.json({ nodes, design, messages, page: page.name, pin } satisfies SelectionContext);
+  const { context } = await stub.chatContext({ pageId, targets: body.targets, messages, pin });
+
+  return c.json(context);
 });

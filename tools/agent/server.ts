@@ -90,7 +90,11 @@ async function handle(req: IncomingMessage, res: ServerResponse, running: Set<st
       const answer = readEdits(context, text);
 
       signal.throwIfAborted();
-      const result = await worker(url, { action: "apply", ...turn, targets, ...answer }, signal);
+      const result = await worker(
+        url,
+        { action: "apply", ...turn, targets, ...answer, contextRevision: context.contextRevision },
+        signal,
+      );
 
       res.end(JSON.stringify(result));
     } finally {

@@ -12,6 +12,7 @@ Durable Object to serialize edits and fan out changes.
 | `src/Home.tsx` | Workspace file grid, search, and agent connection |
 | `src/search.ts` | Search matching: files by name and library name, pages by name, description and section |
 | `src/Editor.tsx` | File lifecycle, page organization, sharing, and presence |
+| `src/Memory.tsx`, `shared/memory.ts`, `worker/memory*.ts`, `worker/chat-context.ts` | Local Chat rules, storage, preview and provider context |
 | `src/Comments.tsx`, `src/chat.ts` | Chat, pinned conversations, selection context, history and mentions |
 | `tools/agent/`, `worker/local-agent.ts` | Local Vite server, ACP adapters and conditional FileRoom writes |
 | `src/Notifications.tsx` | The mention bell on Home and in the file, backed by `src/notification-store.ts` |
@@ -253,13 +254,53 @@ Claude Code receives an empty tool list and strict server configuration.
 The ACP client grants no permissions. The CLI handles sign-in. No Sharpner
 MCP calls carry the chat, designs or edits.
 
-The provider receives up to 16 messages, up to 20 targeted sources, tokens and
-referenced components. The request fits within 200,000 serialized characters.
+The provider receives up to 16 messages, up to 20 targeted sources, tokens,
+referenced components and file memory. The request fits within 200,000 serialized characters.
 The bridge accepts a reply, ordered exact replacements and up to six new frames.
 It binds replacements to target indices and generates new frame IDs on the Worker.
-FileRoom checks the conversation and target revisions inside the same transaction
+FileRoom checks the conversation, context and target revisions inside the same transaction
 that writes the agent reply and edits. The normal sync updates all open canvases.
 A stop before submission discards partial output. A committed turn stays saved.
+
+### File memory
+
+Local Chat stores explicit rules in the file's SQLite metadata. Opening Memory
+previews context for the current page, targets and draft. Each turn rebuilds it
+before selecting an ACP adapter. It includes file and library Brand, resolved
+tokens and components, a ranked catalog even for empty HTML, and at most two
+approved, unchanged frames from this file outside the targets. Examples include
+up to 6,000 source characters each. The catalog favors names and usage notes
+matching the request, page and rules, plus tags in the examples. Optional
+definitions and examples use the space left after target sources and their
+dependencies. Only the original targets have editable indices. The renderer
+continues to use `scopeDesign`.
+
+**Read contract.** Call `await room.memory()` on the authorized FileRoom, or
+`GET /api/files/:id/memory` from local Sharpner, for `MemorySnapshot` in
+`shared/memory.ts`. It returns `{ version: 1, revision, preferences }`.
+For notes, QA or Chat, use `effectivePreferences(snapshot, pageId)`. It selects
+active rules, letting a page rule replace the same key on the whole file.
+A missing token, component or page, or a changed or removed source frame,
+makes a rule stale. Check `status` and `staleReason` when showing all rules.
+Chat sends only effective rules in `context.memory.preferences`. One-time
+exceptions in messages never write memory.
+
+Each preference has an ID, a typed `rule`, a nullable `pageId` (null means file),
+an `origin` (member or reviewed design-dna suggestion), an optional short
+`reason`, and an optional frame in `source` (null or ID, name and revision).
+`rowHeight` is an integer in pixels. Density, layout and loading state have
+fixed choices. Primary action uses a component tag. Fonts, primary color and
+spacing use CSS token names, including the leading dashes.
+
+**Local member API.** POST to the same URL with `MemoryQuery` for a read-only
+`MemoryPreview`. PATCH with `MemoryChange` to save a reviewed choice, for example
+`{"version":1,"revision":7,"action":"save","origin":"member","rule":{"key":"rowHeight","value":36},"pageId":null,"source":null}`.
+Add `id` to edit, or send version, revision, `action: "forget"` and ID to remove
+a rule. A source input takes only `{ id, rev }`. The response is the new snapshot.
+Malformed changes or duplicate keys in one scope return 400, unavailable files
+404 and stale writes 409. Reload and review before retrying. FileRoom checks the
+revision in the write transaction. Canvas changes, approvals, library refreshes
+and memory writes can invalidate it. No rule data is broadcast to view links.
 
 ## Identity and access
 

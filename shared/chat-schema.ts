@@ -36,6 +36,7 @@ export const localRequest = z.discriminatedUnion("action", [
   chatRequest.omit({ fileId: true }).extend({ action: z.literal("read") }),
   chatRequest.omit({ fileId: true }).extend({
     action: z.literal("apply"),
+    contextRevision: z.int().nonnegative(),
     summary: z.string().trim().min(1).max(4000),
     changes: z.array(target.extend({ source: z.string().min(1).max(1_000_000) })).max(maxTargets),
     frames: z.array(newFrame).max(6),

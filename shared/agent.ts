@@ -1,3 +1,4 @@
+import type { DesignMemory } from "./memory";
 import type { CanvasNode, DesignSystem } from "./types";
 
 export const providers = { codex: "Codex CLI", claude: "Claude Code" };
@@ -7,8 +8,10 @@ export type Target = Pick<CanvasNode, "id" | "rev">;
 export type DesignSource = Target &
   Pick<CanvasNode, "kind" | "name" | "width" | "height"> & { source: string };
 export type ChatTurn = { threadId: string; revision: number; pageId: string };
-export type AgentReply = ChatTurn & { summary: string; targets: Target[] };
+export type AgentReply = ChatTurn & { summary: string; targets: Target[]; contextRevision: number };
 export type SelectionContext = {
+  contextRevision: number;
+  memory: DesignMemory;
   nodes: DesignSource[];
   design: DesignSystem;
   page: string;
@@ -22,3 +25,5 @@ export const maxTargets = 20;
 export function hasSource(kind: CanvasNode["kind"]): boolean {
   return kind === "frame" || kind === "component" || kind === "tokens";
 }
+
+export const maxContextChars = 200_000;

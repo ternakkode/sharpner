@@ -25,7 +25,14 @@ it("accepts a blank page but rejects duplicate targets, forged operations and ar
 it("accepts only bounded frames from the local agent", () => {
   const { fileId: _file, ...rest } = turn;
   const frame = { name: "Card", source: "<h1>Card</h1>", width: 360 };
-  const apply = { ...rest, action: "apply", changes: [], summary: "Created", frames: [frame] };
+  const apply = {
+    ...rest,
+    action: "apply",
+    contextRevision: 0,
+    changes: [],
+    summary: "Created",
+    frames: [frame],
+  };
 
   expect(localRequest.safeParse(apply).success).toBe(true);
   expect(localRequest.safeParse({ ...apply, frames: [{ ...frame, width: -1 }] }).success).toBe(
