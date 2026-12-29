@@ -1,6 +1,6 @@
 import { approvalState, type Approval } from "../shared/approvals";
 import { scopeDesign } from "../shared/component-scope";
-import { flowFrames, staleFrames, type Flow, type FlowFrame } from "../shared/flow";
+import { flowFrames, type Flow, type FlowFrame } from "../shared/flow";
 import { frameStates, type StateLink } from "../shared/frame-review";
 import { effectivePreferences, type MemorySnapshot } from "../shared/memory";
 import { scopedRules } from "../shared/page-rules";
@@ -26,13 +26,35 @@ type Inputs = {
 export type NotesSnapshot = ReturnType<typeof snapshot>;
 
 export function implementationNotes(input: Inputs, request: NotesRequest): NotesSnapshot | null {
-  const flow = "flowRevision" in request ? input.flow : null;
+  if ("targets" in request) {
+    const frames = approvedFrames(input, request.targets, request.pageId);
 
-  if ("flowRevision" in request && flow?.revision !== request.flowRevision) return null;
+    return frames && snapshot(input, null, frames);
+  }
 
-  const nodes = chosenFrames(input, request, flow);
+  const { flow } = input;
 
-  if (!nodes) return null;
+  if (flow?.revision !== request.flowRevision) return null;
+
+  const frames = approvedFrames(input, flowFrames(flow));
+
+  return frames && snapshot(input, flow, frames);
+}
+
+/** Null unless every target is an approved frame at its current revision, on `pageId` when given. */
+function approvedFrames(input: Inputs, targets: FlowFrame[], pageId?: string) {
+  // A flow names the same frame in several transitions.
+  const nodes = new Map<string, SourceNode>();
+
+  for (const { id, rev } of targets) {
+    const node = nodes.get(id) ?? input.node(id);
+
+    if (node?.kind !== "frame" || node.rev !== rev) return null;
+
+    if (pageId !== undefined && node.pageId !== pageId) return null;
+
+    nodes.set(id, node);
+  }
 
   const frames = [];
 
@@ -44,28 +66,7 @@ export function implementationNotes(input: Inputs, request: NotesRequest): Notes
     frames.push(frameNotes(input, node, approval));
   }
 
-  return snapshot(input, flow, frames);
-}
-
-function chosenFrames(input: Inputs, request: NotesRequest, flow: Flow | null) {
-  const targets = "targets" in request ? request.targets : flowFrames(flow!);
-  const nodes = new Map<string, SourceNode>();
-
-  for (const { id, rev } of targets) {
-    if (nodes.has(id)) continue;
-
-    const node = input.node(id);
-
-    if (!node || node.kind !== "frame") return null;
-
-    if ("pageId" in request && (request.pageId !== node.pageId || node.rev !== rev)) return null;
-
-    nodes.set(id, node);
-  }
-
-  if (!nodes.size || (flow && staleFrames(flow, nodes).length)) return null;
-
-  return nodes;
+  return frames;
 }
 
 function frameNotes(input: Inputs, node: SourceNode, approval: Approval) {

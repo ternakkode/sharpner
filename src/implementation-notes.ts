@@ -9,14 +9,10 @@ export type Notes = Omit<NotesSnapshot, "frames"> & { frames: Frame[] };
 
 export function prepareNotes(snapshot: NotesSnapshot, reviews: Room["reviews"]): Notes {
   const frames = snapshot.frames.map((frame) => {
-    const known = reviews.get(frame.id);
+    const review = reviews.get(frame.id);
+    const current = review?.rev === frame.rev ? review.checks : [];
 
-    const checks = Object.values(reviewWidths).map((width) => {
-      const result =
-        known?.rev === frame.rev ? known.checks.find((c) => c.width === width) : undefined;
-
-      return widthResult(width, result);
-    });
+    const checks = Object.values(reviewWidths).map((width) => widthResult(width, current));
 
     return { ...frame, checks };
   });
@@ -24,7 +20,8 @@ export function prepareNotes(snapshot: NotesSnapshot, reviews: Room["reviews"]):
   return { ...snapshot, frames };
 }
 
-function widthResult(width: number, check?: WidthCheck) {
+function widthResult(width: number, checks: WidthCheck[]) {
+  const check = checks.find((c) => c.width === width);
   const findings =
     check?.findings.map(({ detail, severity }) => ({ severity, detail: notesText(detail) })) ?? [];
 
@@ -101,9 +98,7 @@ export function markdown(notes: Notes): string {
 }
 
 function pageLines(page: Notes["pages"][number]) {
-  const lines: string[] = [];
-
-  lines.push("", `## Page rules and rationale for ${inline(page.name)}`, "");
+  const lines = ["", `## Page rules and rationale for ${inline(page.name)}`, ""];
 
   if (page.description) lines.push(inline(page.description), "");
 
@@ -156,9 +151,7 @@ function frameLines(frame: Frame) {
 }
 
 function widthLines(checks: Frame["checks"]) {
-  const lines: string[] = [];
-
-  lines.push("", "#### Width checks", "");
+  const lines = ["", "#### Width checks", ""];
 
   for (const check of checks) {
     lines.push(
