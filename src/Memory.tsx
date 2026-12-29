@@ -113,20 +113,19 @@ function useMemory({ fileId, pageId, targets, message, room, layout }: Props) {
     return node?.kind === "frame" && node.rev === rev ? [node] : [];
   });
 
-  return { data, error, reload, draft, setDraft, save, busy, frames };
+  return { data, error, reload, draft, setDraft, save, busy, disabled: busy || !!error, frames };
 }
 
-function existingLayout(draft?: Draft, data?: MemoryPreview): SavedPreference | undefined {
+function existingLayout(data: MemoryPreview, draft?: Draft): SavedPreference | undefined {
   if (!draft || draft.id || draft.rule.key !== "layout") return;
 
-  return data?.preferences.find((p) => p.rule.key === "layout" && p.pageId === draft.pageId);
+  return data.preferences.find((p) => p.rule.key === "layout" && p.pageId === draft.pageId);
 }
 
 function MemoryPanel(props: Props): ReactElement {
   const { room } = props;
   const state = useMemory(props);
-  const { data, error, reload, draft, setDraft, save, busy } = state;
-  const disabled = busy || !!error;
+  const { data, error, reload, draft, setDraft, save, disabled } = state;
 
   return (
     <div className="grid min-w-0 gap-4 text-xs/relaxed wrap-anywhere">
@@ -183,9 +182,8 @@ type SavedRulesProps = {
 };
 
 function SavedRules({ room, data, state, rememberLayout }: SavedRulesProps) {
-  const { draft, setDraft, frames, busy, save, error } = state;
-  const disabled = busy || !!error;
-  const replacing = rememberLayout ? existingLayout(draft, data) : undefined;
+  const { draft, setDraft, frames, busy, disabled, save } = state;
+  const replacing = rememberLayout ? existingLayout(data, draft) : undefined;
 
   return (
     <section>
@@ -217,7 +215,7 @@ function SavedRules({ room, data, state, rememberLayout }: SavedRulesProps) {
           references={data.references}
           room={room}
           frames={[...frames, ...data.context.examples]}
-          busy={disabled}
+          disabled={disabled}
           submitLabel={
             replacing
               ? `Replace ${replacing.rule.value} preference`
@@ -330,7 +328,7 @@ type EditorProps = {
   draft: Draft;
   update: (value?: Draft) => void;
   frames: (Target & { name: string })[];
-  busy: boolean;
+  disabled: boolean;
   submitLabel: string;
   submit: () => void;
 };
@@ -357,7 +355,7 @@ function PreferenceEditor({
   draft,
   update,
   frames,
-  busy,
+  disabled,
   submitLabel,
   submit,
 }: EditorProps): ReactElement {
@@ -369,9 +367,8 @@ function PreferenceEditor({
 
   if (source) options.set(selected, source);
 
-  const showSource = draft.evidence ? false : options.size > 0;
-
-  const outdated = outdatedSource(draft.source, room);
+  const showSource = !draft.evidence && options.size > 0;
+  const outdated = outdatedSource(source, room);
   const valid = validRule(draft.rule, references);
 
   return (
@@ -448,10 +445,25 @@ function PreferenceEditor({
         <Button type="button" variant="ghost" onClick={() => update()}>
           Cancel
         </Button>
-        <Button disabled={busy || !valid || outdated}>{submitLabel}</Button>
+        <Button disabled={disabled || !valid || outdated}>{submitLabel}</Button>
       </div>
     </form>
   );
+}
+
+function defaultRule(key: DesignRule["key"], references: RuleReferences): DesignRule {
+  switch (key) {
+    case "rowHeight":
+      return { key, value: 40 };
+    case "gap":
+    case "textSize":
+    case "cornerRadius":
+      return { key, value: 16 };
+    case "accentColor":
+      return { key, value: "#000000" };
+    default:
+      return { key, value: ruleChoices(key, references)[0] ?? "" } as DesignRule;
+  }
 }
 
 type RuleProps = {
@@ -465,11 +477,8 @@ function RuleFields({ rule, references, change, locked }: RuleProps): ReactEleme
   const choices = ruleChoices(rule.key, references);
   const keys = Object.keys(ruleLabels) as DesignRule["key"][];
 
-  function select(key: DesignRule["key"], value?: string) {
-    if (key === "rowHeight" || key === "textSize" || key === "gap" || key === "cornerRadius")
-      change({ key, value: Number(value ?? (key === "rowHeight" ? 40 : 16)) });
-    else if (key === "accentColor") change({ key, value: value ?? "#000000" });
-    else change({ key, value: value ?? ruleChoices(key, references)[0] ?? "" } as DesignRule);
+  function setValue(value: string | number) {
+    change({ ...rule, value } as DesignRule);
   }
 
   return (
@@ -481,7 +490,9 @@ function RuleFields({ rule, references, change, locked }: RuleProps): ReactEleme
           autoFocus={!locked}
           disabled={locked}
           value={rule.key}
-          onChange={(event) => select(event.target.value as DesignRule["key"])}
+          onChange={(event) =>
+            change(defaultRule(event.target.value as DesignRule["key"], references))
+          }
         >
           {keys.map((key) => (
             <NativeSelectOption key={key} value={key}>
@@ -498,7 +509,7 @@ function RuleFields({ rule, references, change, locked }: RuleProps): ReactEleme
             required
             pattern="#[a-fA-F0-9]{6}"
             value={rule.value}
-            onChange={(event) => select(rule.key, event.target.value)}
+            onChange={(event) => setValue(event.target.value)}
           />
         ) : typeof rule.value === "number" ? (
           <Input
@@ -508,7 +519,7 @@ function RuleFields({ rule, references, change, locked }: RuleProps): ReactEleme
             max={4096}
             required
             value={rule.value || ""}
-            onChange={(event) => select(rule.key, event.target.value)}
+            onChange={(event) => setValue(Number(event.target.value))}
           />
         ) : (
           <NativeSelect
@@ -516,7 +527,7 @@ function RuleFields({ rule, references, change, locked }: RuleProps): ReactEleme
             value={rule.value}
             autoFocus={locked}
             disabled={!choices.length}
-            onChange={(event) => select(rule.key, event.target.value)}
+            onChange={(event) => setValue(event.target.value)}
           >
             {!choices.includes(rule.value) && (
               <NativeSelectOption disabled value={rule.value}>

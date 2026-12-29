@@ -5,17 +5,23 @@ import type { Brand } from "./types";
 export const densities = ["compact", "comfortable", "spacious"] as const;
 export const layouts = ["table", "split", "board", "grid", "stack"] as const;
 export const loadingStates = ["skeleton", "spinner", "progress"] as const;
+export const pixelRules = ["rowHeight", "gap", "cornerRadius", "textSize"] as const;
+export const referenceRules = [
+  "spacing",
+  "radius",
+  "bodyFont",
+  "headingFont",
+  "primaryColor",
+  "primaryAction",
+] as const;
 
 export type DesignRule =
   | { key: "density"; value: (typeof densities)[number] }
   | { key: "layout"; value: (typeof layouts)[number] }
   | { key: "loadingState"; value: (typeof loadingStates)[number] }
-  | { key: "rowHeight" | "gap" | "cornerRadius" | "textSize"; value: number }
+  | { key: (typeof pixelRules)[number]; value: number }
   | { key: "accentColor"; value: string }
-  | {
-      key: "spacing" | "radius" | "bodyFont" | "headingFont" | "primaryColor" | "primaryAction";
-      value: string;
-    };
+  | { key: (typeof referenceRules)[number]; value: string };
 
 export const ruleLabels = {
   density: "Density",
@@ -97,13 +103,10 @@ export type MemoryChange = { version: 1; revision: number } & (
 );
 
 export function effectivePreferences(snapshot: MemorySnapshot, pageId: string): SavedPreference[] {
-  const active = snapshot.preferences.filter((p) => p.status === activeRule);
-
-  const explicit = new Set(
-    active
-      .filter((p) => p.origin === "member" && (!p.pageId || p.pageId === pageId))
-      .map((p) => topic(p.rule)),
+  const active = snapshot.preferences.filter(
+    (p) => p.status === activeRule && (p.pageId === null || p.pageId === pageId),
   );
+  const explicit = new Set(active.filter((p) => p.origin === "member").map((p) => topic(p.rule)));
 
   const eligible = active.filter((p) => p.origin === "member" || !explicit.has(topic(p.rule)));
 

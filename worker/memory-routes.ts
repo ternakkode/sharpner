@@ -3,7 +3,14 @@ import { Hono, type HonoRequest } from "hono";
 import { z } from "zod";
 import { chatSelection } from "../shared/chat-schema";
 import { MAX_COMMENT_BODY } from "../shared/comments";
-import { densities, layouts, loadingStates, type MemoryPreview } from "../shared/memory";
+import {
+  densities,
+  layouts,
+  loadingStates,
+  pixelRules,
+  referenceRules,
+  type MemoryPreview,
+} from "../shared/memory";
 import { localFilePage } from "../shared/references";
 import { fileFor, room } from "./data";
 import { MEMBER } from "./member";
@@ -12,32 +19,15 @@ const revision = z.int().nonnegative();
 const id = z.string().min(1).max(128);
 const reference = z.string().min(1).max(256);
 const rule = z.discriminatedUnion("key", [
-  z.object({ key: z.literal("density"), value: z.enum(densities) }).strict(),
-  z.object({ key: z.literal("layout"), value: z.enum(layouts) }).strict(),
-  z.object({ key: z.literal("loadingState"), value: z.enum(loadingStates) }).strict(),
-  z
-    .object({
-      key: z.enum(["rowHeight", "gap", "cornerRadius", "textSize"]),
-      value: z.int().min(1).max(4096),
-    })
-    .strict(),
-  z.object({ key: z.literal("accentColor"), value: z.string().regex(/^#[0-9a-f]{6}$/i) }).strict(),
-  z
-    .object({
-      key: z.enum([
-        "spacing",
-        "radius",
-        "bodyFont",
-        "headingFont",
-        "primaryColor",
-        "primaryAction",
-      ]),
-      value: reference,
-    })
-    .strict(),
+  z.strictObject({ key: z.literal("density"), value: z.enum(densities) }),
+  z.strictObject({ key: z.literal("layout"), value: z.enum(layouts) }),
+  z.strictObject({ key: z.literal("loadingState"), value: z.enum(loadingStates) }),
+  z.strictObject({ key: z.enum(pixelRules), value: z.int().min(1).max(4096) }),
+  z.strictObject({ key: z.literal("accentColor"), value: z.string().regex(/^#[0-9a-f]{6}$/i) }),
+  z.strictObject({ key: z.enum(referenceRules), value: reference }),
 ]);
 
-const target = z.object({ id, rev: z.int().positive() }).strict();
+const target = z.strictObject({ id, rev: z.int().positive() });
 const evidence = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("system"), revision }),
   z.strictObject({ kind: z.literal("approved"), frames: z.array(target).min(1).max(8) }),
@@ -54,22 +44,20 @@ const evidence = z.discriminatedUnion("kind", [
 
 const version = z.literal(1);
 const change = z.discriminatedUnion("action", [
-  z
-    .object({
-      action: z.literal("save"),
-      revision,
-      id: z.uuid().optional(),
-      version,
-      rule,
-      reason: z.string().trim().min(1).max(200).optional(),
-      origin: z.enum(["member", "design-dna"]),
-      pageId: id.nullable(),
-      source: target.nullable(),
-      evidence: evidence.optional(),
-    })
-    .strict(),
+  z.strictObject({
+    action: z.literal("save"),
+    revision,
+    id: z.uuid().optional(),
+    version,
+    rule,
+    reason: z.string().trim().min(1).max(200).optional(),
+    origin: z.enum(["member", "design-dna"]),
+    pageId: id.nullable(),
+    source: target.nullable(),
+    evidence: evidence.optional(),
+  }),
   z.strictObject({ action: z.enum(["decline", "restore"]), version, revision, rule }),
-  z.object({ action: z.literal("forget"), version, revision, id: z.uuid() }).strict(),
+  z.strictObject({ action: z.literal("forget"), version, revision, id: z.uuid() }),
 ]);
 
 const preview = chatSelection.extend({

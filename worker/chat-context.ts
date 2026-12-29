@@ -134,8 +134,8 @@ function approvedExamples(
     )
       return [];
 
-    const name = pages.get(node.pageId)!;
-    const common = matches(node.name + " " + name, keywords);
+    const pageName = pages.get(node.pageId)!;
+    const common = matches(node.name + " " + pageName, keywords);
     const sameWidth = targets.some((n) => n.width === node.width);
     const samePage = page.id === node.pageId;
 
@@ -149,7 +149,7 @@ function approvedExamples(
     return [
       {
         node,
-        name,
+        pageName,
         score,
         approvedAt: approval.approvedAt,
         reason: reasons.join(", ") || "recent approval",
@@ -160,16 +160,16 @@ function approvedExamples(
   return candidates
     .sort((a, b) => b.score - a.score || b.approvedAt - a.approvedAt)
     .slice(0, 2)
-    .map(({ node, name, approvedAt, reason }) => {
-      const { id, rev, width } = node;
+    .map(({ node, pageName, approvedAt, reason }) => {
+      const { id, rev, width, name } = node;
       const source = file.node(id)!.source;
 
       return {
         id,
         rev,
         width,
-        name: node.name,
-        page: name,
+        name,
+        page: pageName,
         approvedAt,
         reason,
         source: source.slice(0, 6000),
@@ -199,13 +199,9 @@ function rankComponents(
   return file.design.components
     .map(({ tag, html }) => {
       const usage = notes.get(tag)?.slice(0, 150);
-      const props = new Set<string>();
 
-      for (const match of html.matchAll(/\{\{\s*([\w-]+)/g)) {
-        props.add(match[1]!.slice(0, 64));
-
-        if (props.size === 12) break;
-      }
+      const names = [...html.matchAll(/\{\{\s*([\w-]+)/g)].map((match) => match[1]!.slice(0, 64));
+      const props = [...new Set(names)].slice(0, 12);
 
       const score =
         (action?.rule.value === tag ? 100 : 0) +
@@ -215,7 +211,7 @@ function rankComponents(
       const entry = {
         tag,
         usage,
-        props: props.size ? [...props] : undefined,
+        props: props.length ? props : undefined,
         slot: /<slot[\s>/]/i.test(html) || undefined,
       };
 
