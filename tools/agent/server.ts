@@ -1,7 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin, PreviewServer, ViteDevServer } from "vite";
 import { checkEdits, type CheckContext } from "./check-edits";
-import { chatRequest, localRequest } from "../../shared/chat-schema";
+import { reviewFrame } from "./review-frame";
+import type { ReviewSource } from "../../shared/frame-review";
+import { chatRequest, localRequest, reviewRequest } from "../../shared/chat-schema";
 import type { z } from "zod";
 import { askAgent } from "./acp";
 import { designPrompt, readEdits } from "./edits";
@@ -11,7 +13,7 @@ export function localChat(): Plugin {
 
   function install(server: PreviewServer | ViteDevServer) {
     server.middlewares.use((req, res, next) => {
-      if (req.url !== "/api/agent/chat") return next();
+      if (req.url !== "/api/agent/chat" && req.url !== "/api/agent/review") return next();
 
       void handle(req, res, running);
     });
@@ -57,35 +59,30 @@ async function handle(req: IncomingMessage, res: ServerResponse, running: Set<st
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]);
 
   try {
-    let json = "";
-
-    req.setEncoding("utf8");
-
-    for await (const chunk of req) {
-      json += chunk;
-
-      if (json.length > 16_384) throw new Error("Chat request too large.");
-    }
-
-    const input = chatRequest.safeParse(JSON.parse(json));
-    if (!input.success) throw new Error("Invalid chat request.");
-
-    const { fileId, targets, ...turn } = input.data;
+    const request = await readRequest(req);
+    const { fileId, ...body } = request;
     const url = `http://127.0.0.1:${req.socket.localPort}/api/files/${fileId}/local-agent`;
+    const key = "threadId" in body ? body.threadId : crypto.randomUUID();
 
-    if (running.has(turn.threadId))
-      throw new Error("This chat is busy. Wait for the current reply.");
+    if (running.has(key)) throw new Error("This chat is busy. Wait for the current reply.");
 
     if (running.size >= 4) throw new Error("All agents are busy. Try again shortly.");
 
-    running.add(turn.threadId);
+    running.add(key);
 
     try {
-      const { renderComponents, ...context } = await worker<CheckContext>(
-        url,
-        { action: "read", ...turn, targets },
-        signal,
-      );
+      if ("target" in body) {
+        const source = await worker<ReviewSource>(url, { action: "review", ...body }, signal);
+
+        res.end(JSON.stringify(await reviewFrame(source, signal)));
+
+        return;
+      }
+
+      const { targets, ...turn } = body;
+      const { renderComponents, designRev, ...context } = await worker<
+        CheckContext & { designRev?: string }
+      >(url, { action: "read", ...turn, targets }, signal);
       const text = await askAgent(turn.provider, designPrompt(context), signal);
       const edits = readEdits(context, text);
       const { answer, screenshot, draft } = await checkEdits(
@@ -99,13 +96,13 @@ async function handle(req: IncomingMessage, res: ServerResponse, running: Set<st
       signal.throwIfAborted();
       const result = await worker<{ created: string[] }>(
         url,
-        { action: "apply", ...turn, targets, ...answer },
+        { action: "apply", ...turn, targets, designRev, ...answer },
         signal,
       );
 
       res.end(JSON.stringify({ ...result, screenshot, draft }));
     } finally {
-      running.delete(turn.threadId);
+      running.delete(key);
     }
   } catch (error) {
     const message = signal.aborted
@@ -116,6 +113,25 @@ async function handle(req: IncomingMessage, res: ServerResponse, running: Set<st
 
     if (!res.destroyed) res.writeHead(400).end(JSON.stringify({ error: message }));
   }
+}
+
+async function readRequest(req: IncomingMessage) {
+  let json = "";
+
+  req.setEncoding("utf8");
+
+  for await (const chunk of req) {
+    json += chunk;
+
+    if (json.length > 16_384) throw new Error("Chat request too large.");
+  }
+
+  const review = req.url === "/api/agent/review";
+  const schema = review ? reviewRequest : chatRequest;
+  const input = schema.safeParse(JSON.parse(json));
+  if (!input.success) throw new Error(review ? "Invalid frame review." : "Invalid chat request.");
+
+  return input.data;
 }
 
 async function worker<T>(

@@ -3,6 +3,8 @@ import { IconCheck as Check, IconChevronDown as ChevronDown, IconFileText as Fil
 import { api, localChat, HttpError, type FileInfo, type User, type Workspace } from "./api";
 import { Avatar } from "./Avatar";
 import { VersionHistory } from "./VersionHistory";
+import { FrameReview } from "./FrameReview";
+import { useChat } from "./chat";
 import { CommentsPanel } from "./Comments";
 import { ApprovalButton, DesignDates } from "./Approval";
 import type { CanvasNode, CommentAnchor, CommentThread, Page } from "../shared/types";
@@ -231,6 +233,10 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   // Drop selected nodes that no longer exist, and share the selection with agents and peers.
   useEffect(() => room.setPresence({ selection: liveSelection }), [liveSelection.join(",")]);
 
+  const selected = (marqueeSelection ?? liveSelection).flatMap((id) => hidden(id) ? [] : room.nodes.get(id) ?? []);
+  const chatContext = chat && page ? { fileId: file.id, page, selection: selected, focus: focusNodes } : undefined;
+  const agent = useChat(chatContext);
+
   if (room.status === "gone") return <Notice title="This file was deleted" message="Someone in the workspace removed it." action={<Button asChild size="lg"><Link href="/">Back to files</Link></Button>} />;
   if (room.status === "denied") return <Notice title="This link isn’t shared anymore" message="Ask someone in the workspace for a new link." action={<Button asChild size="lg"><a href="/">Open Sharpner</a></Button>} />;
 
@@ -247,10 +253,10 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   const openComments = [...room.comments.values()].filter((t) => t.resolvedAt === null).length;
   const counts = new Map<string, number>();
   for (const n of room.nodes.values()) if (n.kind !== "section") counts.set(n.pageId, (counts.get(n.pageId) ?? 0) + 1);
-  const selected = (marqueeSelection ?? liveSelection).flatMap((id) => hidden(id) ? [] : room.nodes.get(id) ?? []);
   const playable = selected.length === 1 && canInteract(selected[0]) ? selected[0]! : null;
   playableRef.current = playable?.id ?? null;
-  const status = room.status === "open" ? "Live" : room.status === "connecting" ? "Connecting" : "Reconnecting";
+  const online = room.status === "open";
+  const status = online ? "Live" : room.status === "connecting" ? "Connecting" : "Reconnecting";
   const commentsShown = !readOnly && commentsOpen && !commentMode && !uiHidden;
   // Agents at work on this page, for the notch above the canvas. The frames themselves show the trace.
   const working = [...room.agentActivity].flatMap(([id, activity]) => {
@@ -291,16 +297,20 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
             <span className="selection-name" title={selected.length === 1 ? selected[0]!.name : undefined}>{selected.length === 1 ? selected[0]!.name : `${selected.length} selected`}</span>
             {!chat && <span className="selection-agents">visible to agents</span>}
             {selected.length === 1 && <DesignDates node={selected[0]!} />}
+            {chatContext && selected.length === 1 && selected[0]!.kind === "frame" && (
+              <FrameReview online={online} key={selected[0]!.id} frame={selected[0]!} chat={chatContext} agent={agent} room={room}
+                onThread={(thread) => { setDraftComment(null); selectComment(thread); }} />
+            )}
             {selected.length === 1 && <ApprovalButton room={room} node={selected[0]!} />}
             {playable && <Tooltip><TooltipTrigger asChild>
-              <Button size="lg" className="selection-action" disabled={room.status !== "open"} onClick={() => setInteractionId(playable.id)}>
+              <Button size="lg" className="selection-action" disabled={!online} onClick={() => setInteractionId(playable.id)}>
                 <IconPlayerPlay aria-hidden />Interact<kbd className="selection-kbd" aria-hidden>↵</kbd>
               </Button>
             </TooltipTrigger><TooltipContent side="top">Try clicks, typing and scrolling. Nothing you do is saved. <Kbd>Enter</Kbd>, or click the design again.</TooltipContent></Tooltip>}
           </div>
         )}
       </main>
-      {!readOnly && <CommentsPanel chat={chat && page ? { fileId: file.id, page, selection: selected, focus: focusNodes } : undefined} room={room} userId={user.id} owner={meta.workspace.role === "owner"} open={commentsShown} activeId={activeCommentId} draft={draftComment}
+      {!readOnly && <CommentsPanel agent={agent} chat={chatContext} room={room} userId={user.id} owner={meta.workspace.role === "owner"} open={commentsShown} activeId={activeCommentId} draft={draftComment}
         onSelect={selectComment} onNew={startComment} onClose={closeComments} onCancelDraft={() => setDraftComment(null)} />}
       {/* Keyboard interaction with the notches and their panels (portaled, but still React children) must not select, delete, or pan the canvas. */}
       {uiHidden ? <div className="editor-notch editor-navigation notch notch-tl" onKeyDown={stop}>

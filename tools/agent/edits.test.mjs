@@ -18,3 +18,20 @@ it("rejects ambiguous replacements, missing matches, partial replies and unselec
 
   expect(() => readEdits(context, '{"edits":[')).toThrow();
 });
+
+it("keeps a state turn create-only, including on repair", () => {
+  const node = { ...context.nodes[0], name: "Issues", kind: "frame", width: 1280, height: null };
+  const input = { nodes: [node], state: "Error with retry" };
+  const frame = { name: "Error", width: 1280, source: "<button>Retry</button>" };
+  const parse = (frames, edits = []) =>
+    readEdits(input, JSON.stringify({ summary: "Done", edits, frames }));
+
+  expect(parse([frame])).toMatchObject({
+    changes: [],
+    frames: [{ ...frame, name: "Issues · Error with retry" }],
+  });
+  expect(() => parse([frame], [edit])).toThrow("one new state");
+  expect(() => parse([frame, frame])).toThrow("one new state");
+  expect(() => parse([{ ...frame, source: node.source }])).toThrow("one new state");
+  expect(() => parse([{ ...frame, width: 320 }])).toThrow("one new state");
+});

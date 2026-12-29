@@ -444,7 +444,7 @@ export function Canvas({ room, fileId, pageId, selection, selectionFocus, onSele
       } else if (mod && e.key === "a") {
         e.preventDefault();
         onSelect(nodes.map((f) => f.id));
-      } else if (e.key === "Escape") {
+      } else if (e.key === "Escape" && !e.defaultPrevented && !(e.target as HTMLElement).closest?.("[role=dialog]")) {
         onSelect([]);
       }
     };

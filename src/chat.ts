@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { hasSource, maxTargets, type Provider, type Target } from "../shared/agent";
+import type { FrameState } from "../shared/frame-review";
 import { childrenOf } from "../shared/layout";
 import type { CanvasNode, CommentAnchor, Page } from "../shared/types";
 import { api } from "./api";
@@ -12,7 +13,7 @@ export type ChatContext = {
   focus: (ids: string[]) => void;
 };
 
-type Scope = { label: string; targets: Target[]; error: string | null };
+type Scope = { state?: FrameState; label: string; targets: Target[]; error: string | null };
 export function chatScope(room: Room, context: ChatContext, anchor?: CommentAnchor): Scope {
   const { page, selection } = context;
   const pinned = anchor?.nodeId ? room.nodes.get(anchor.nodeId) : undefined;
@@ -55,12 +56,12 @@ function editableNodes(pageNodes: CanvasNode[], selected: CanvasNode[]) {
 }
 
 type Attempt = { id: string; revision: number };
-type Failure = Attempt & { message: string };
+type Failure = Attempt & { message: string; stateScope?: Scope };
 
 type ChatResult = { created: string[]; screenshot?: string; draft?: object };
-type Inspection = Attempt & Pick<ChatResult, "screenshot" | "draft">;
+type Inspection = Attempt & { stateId?: string } & Pick<ChatResult, "screenshot" | "draft">;
 
-type Chat = {
+export type Chat = {
   inspection: Inspection | null;
   provider: Provider;
   pending: string | null;
@@ -71,7 +72,7 @@ type Chat = {
 };
 export function useChat(context?: ChatContext): Chat {
   const [provider, setProvider] = useState<Provider>(() =>
-    localStorage.getItem("sharpner:provider") === "claude" ? "claude" : "codex",
+    context && localStorage.getItem("sharpner:provider") === "claude" ? "claude" : "codex",
   );
   const [pending, setPending] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -96,12 +97,21 @@ export function useChat(context?: ChatContext): Chat {
       const result = await api<ChatResult>("/agent/chat", {
         method: "POST",
         signal: controller.signal,
-        json: { fileId, pageId: page.id, threadId: id, revision, targets: scope.targets, provider },
+        json: {
+          fileId,
+          pageId: page.id,
+          threadId: id,
+          revision,
+          targets: scope.targets,
+          provider,
+          state: scope.state,
+        },
       });
 
       setInspection({
         id,
         revision: revision + 1,
+        stateId: scope.state ? result.created[0] : undefined,
         screenshot: result.screenshot,
         draft: result.draft,
       });
@@ -117,6 +127,7 @@ export function useChat(context?: ChatContext): Chat {
       setFailure({
         id,
         revision,
+        stateScope: scope.state ? scope : undefined,
         message: controller.signal.aborted ? "Stopped." : (e as Error).message,
       });
     } finally {
