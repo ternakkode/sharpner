@@ -3,6 +3,8 @@ import { toast } from "./toast";
 import { providers, hasSource, maxTargets, type Provider, type Target } from "../shared/agent";
 import { childrenOf } from "../shared/layout";
 import type { CanvasNode, CommentAnchor, Page } from "../shared/types";
+import { exploreLayouts, type Review } from "./ExploreLayouts";
+import type { Layout } from "../shared/layout-exploration";
 import { api } from "./api";
 import type { Room } from "./room";
 
@@ -13,11 +15,35 @@ export type ChatContext = {
   focus: (ids: string[]) => void;
 };
 
-type Scope = { label: string; targets: Target[]; error: string | null };
-export function chatScope(room: Room, context: ChatContext, anchor?: CommentAnchor): Scope {
+type Scope = { explore?: boolean; label: string; targets: Target[]; error: string | null };
+export function chatScope(
+  room: Room,
+  context: ChatContext,
+  anchor?: CommentAnchor,
+  explore = false,
+): Scope {
   const { page, selection } = context;
   const pinned = anchor?.nodeId ? room.nodes.get(anchor.nodeId) : undefined;
   const selected = pinned ? [pinned] : anchor && !anchor.unpinned ? [] : selection;
+
+  if (explore) return layoutScope(selected, !!anchor?.nodeId && !pinned);
+
+  return ordinaryScope(room, page, selected);
+}
+
+function layoutScope(selected: CanvasNode[], missingPin: boolean): Scope {
+  const target = selected[0];
+  const invalid = selected.length > 1 || (target && target.kind !== "frame") || missingPin;
+
+  return {
+    explore: true,
+    label: target ? target.name : "New frame",
+    targets: !invalid && target ? [{ id: target.id, rev: target.rev }] : [],
+    error: invalid ? "Select one frame or clear the selection." : null,
+  };
+}
+
+function ordinaryScope(room: Room, page: Page, selected: CanvasNode[]): Scope {
   const targets = editableNodes(room.pageNodes(page.id), selected);
   const label =
     selected.length === 1
@@ -56,17 +82,21 @@ function editableNodes(pageNodes: CanvasNode[], selected: CanvasNode[]) {
 }
 
 type Attempt = { id: string; revision: number };
-type Failure = Attempt & { message: string };
+type Failure = Attempt & { message: string; explore?: boolean };
 
 type ChatResult = {
   created: string[];
   imagesSkipped?: boolean;
+  layout?: Layout;
   screenshot?: string;
   draft?: object;
 };
-type Inspection = Attempt & Pick<ChatResult, "screenshot" | "draft">;
+type Inspection = Attempt & Pick<ChatResult, "screenshot" | "draft" | "layout">;
 
 type Chat = {
+  exploring: boolean;
+  toggleExplore: () => void;
+  review: Review | null;
   inspection: Inspection | null;
   included: string[];
   include: (ids: string[]) => void;
@@ -86,6 +116,9 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
   const [provider, setProvider] = useState<Provider>(() =>
     localStorage.getItem("sharpner:provider") === "claude" ? "claude" : "codex",
   );
+  const [exploreDraft, setExploreDraft] = useState<string | null>(null);
+  const exploring = exploreDraft === draft;
+  const [review, setReview] = useState<Review | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [inspection, setInspection] = useState<Inspection | null>(null);
@@ -102,28 +135,33 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
 
     request.current = controller;
     setReferences({ draft: id, ids: included });
+    setExploreDraft(scope.explore ? id : null);
     setPending(id);
     setFailure(null);
     const { fileId, page } = context;
 
     try {
-      const result = await api<ChatResult>("/agent/chat", {
-        method: "POST",
-        signal: controller.signal,
-        json: {
-          fileId,
-          pageId: page.id,
-          threadId: id,
-          revision,
-          targets: scope.targets,
-          provider,
-          referenceIds: included,
-        },
-      });
+      const json = {
+        fileId,
+        pageId: page.id,
+        threadId: id,
+        revision,
+        targets: scope.targets,
+        provider,
+        referenceIds: included,
+      };
+      const result: ChatResult | null = scope.explore
+        ? await exploreLayouts(json, controller.signal, setReview)
+        : await api<ChatResult>("/agent/chat", { method: "POST", signal: controller.signal, json });
+
+      setExploreDraft(null);
+
+      if (!result) return;
 
       setInspection({
         id,
         revision: revision + 1,
+        layout: result.layout,
         screenshot: result.screenshot,
         draft: result.draft,
       });
@@ -132,17 +170,12 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
       if (result.imagesSkipped)
         toast(`${providers[provider]} accepts text only. Screenshots were skipped.`);
 
-      if (
-        result.created.length &&
-        current.current?.page.id === page.id &&
-        !current.current.selection.length
-      ) {
-        current.current.focus(result.created);
-      }
+      focusCreated(current.current, page.id, result.created);
     } catch (e) {
       setFailure({
         id,
         revision,
+        explore: scope.explore,
         message: controller.signal.aborted ? "Stopped." : (e as Error).message,
       });
     } finally {
@@ -152,6 +185,9 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
   };
 
   return {
+    exploring,
+    toggleExplore: () => setExploreDraft(exploring ? null : draft),
+    review,
     provider,
     included,
     include: (ids) => setReferences({ draft, ids }),
@@ -165,4 +201,9 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
     run,
     stop: () => request.current?.abort(),
   };
+}
+
+function focusCreated(context: ChatContext | undefined, pageId: string, created: string[]): void {
+  if (created.length && context?.page.id === pageId && !context.selection.length)
+    context.focus(created);
 }

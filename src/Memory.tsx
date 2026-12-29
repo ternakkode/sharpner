@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactElement } from "react";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Input } from "@/components/ui/input";
+import type { Layout } from "../shared/layout-exploration";
 import type { Target } from "../shared/agent";
 import {
   ruleChoices,
@@ -19,7 +20,7 @@ import { api } from "./api";
 import { ResponsiveDialog } from "./dialog-runtime";
 import type { Room } from "./room";
 
-type Props = MemoryQuery & { fileId: string; room: Room };
+type Props = MemoryQuery & { fileId: string; room: Room; layout?: Layout };
 
 export function MemoryControl(props: Props): ReactElement {
   const [open, setOpen] = useState(false);
@@ -27,7 +28,7 @@ export function MemoryControl(props: Props): ReactElement {
   return (
     <>
       <Button className="ml-auto" variant="ghost" size="sm" onClick={() => setOpen(true)}>
-        Memory
+        {props.layout ? "Remember " + props.layout + " layout" : "Memory"}
       </Button>
       <ResponsiveDialog
         open={open}
@@ -43,13 +44,22 @@ export function MemoryControl(props: Props): ReactElement {
 
 type Draft = Omit<Preference, "id"> & { id?: string };
 
-function useMemory({ fileId, pageId, targets, message, room }: Props) {
+function useMemory({ fileId, pageId, targets, message, room, layout }: Props) {
   const path = "/files/" + fileId + "/memory";
   const [query, setQuery] = useState({ pageId, targets, message });
   const [data, setData] = useState<MemoryPreview>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState<Draft>();
+  const [draft, setDraft] = useState<Draft | undefined>(
+    layout
+      ? {
+          rule: { key: "layout", value: layout },
+          origin: "member",
+          pageId,
+          source: null,
+        }
+      : undefined,
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -95,9 +105,17 @@ function useMemory({ fileId, pageId, targets, message, room }: Props) {
   return { data, error, reload, draft, setDraft, save, busy, frames };
 }
 
+function existingLayout(draft?: Draft, data?: MemoryPreview): SavedPreference | undefined {
+  if (!draft || draft.id || draft.rule.key !== "layout") return;
+
+  return data?.preferences.find((p) => p.rule.key === "layout" && p.pageId === draft.pageId);
+}
+
 function MemoryPanel(props: Props): ReactElement {
   const { room } = props;
   const { data, error, reload, draft, setDraft, save, busy, frames } = useMemory(props);
+
+  const replacing = props.layout ? existingLayout(draft, data) : undefined;
 
   return (
     <div className="grid min-w-0 gap-4 text-xs/relaxed wrap-anywhere">
@@ -140,9 +158,13 @@ function MemoryPanel(props: Props): ReactElement {
                 room={room}
                 frames={[...frames, ...data.context.examples]}
                 busy={busy || !!error}
+                submitLabel={
+                  replacing ? `Replace ${replacing.rule.value} preference` : "Save preference"
+                }
                 submit={() =>
                   save({
                     ...draft,
+                    id: replacing?.id ?? draft.id,
                     reason: draft.reason?.trim() || undefined,
                     version: 1,
                     action: "save",
@@ -248,6 +270,7 @@ type EditorProps = {
   update: (value?: Draft) => void;
   frames: (Target & { name: string })[];
   busy: boolean;
+  submitLabel: string;
   submit: () => void;
 };
 
@@ -262,6 +285,7 @@ function PreferenceEditor({
   update,
   frames,
   busy,
+  submitLabel,
   submit,
 }: EditorProps): ReactElement {
   const { pages } = room;
@@ -345,7 +369,7 @@ function PreferenceEditor({
         <Button type="button" variant="ghost" onClick={() => update()}>
           Cancel
         </Button>
-        <Button disabled={busy || !valid || outdated}>Save preference</Button>
+        <Button disabled={busy || !valid || outdated}>{submitLabel}</Button>
       </div>
     </form>
   );

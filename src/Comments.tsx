@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { providers, type Provider } from "../shared/agent";
 import { References } from "./references/References";
+import { ExploreLayouts } from "./ExploreLayouts";
 import { MemoryControl } from "./Memory";
 import { chatScope, useChat, type ChatContext } from "./chat";
 import { Textarea } from "@/components/ui/textarea";
@@ -136,7 +137,7 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
   };
   const currentDetail = detail?.id === active?.id ? detail : null;
   const showHistory = !active && !draft && (!chat || history);
-  const scope = open && chat && !showHistory ? chatScope(room, chat, active?.anchor ?? draft ?? undefined) : null;
+  const scope = open && chat && !showHistory ? chatScope(room, chat, active?.anchor ?? draft ?? undefined, agent.exploring) : null;
   const showList = () => { setHistory(true); onCancelDraft(); onSelect(null); };
   const newChat = () => {
     setHistory(false);
@@ -153,11 +154,11 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
       <Button variant="secondary" size="sm" onClick={agent.stop}>Stop</Button>
     </div>}
     {failure && active && !agent.pending && <div className="chat-failure" role="alert">{failure.message}
-      {failure.revision === active.revision && <Button variant="secondary" size="sm" disabled={!online || !!scope.error} onClick={() => void agent.run(active, scope)}>Retry</Button>}
+      {failure.revision === active.revision && !!failure.explore === agent.exploring && <Button variant="secondary" size="sm" disabled={!online || !!scope.error} onClick={() => void agent.run(active, scope)}>Retry</Button>}
     </div>}
     <div className="chat-target">
       {pinned && <IconMapPin aria-hidden />}
-      <span>{scope.error ?? (pinned ? label(pinned) : scope.label)}</span>
+      <span>{scope.error ?? (pinned && !agent.exploring ? label(pinned) : scope.label)}</span>
       <References fileId={chat.fileId} provider={agent.provider} disabled={!!agent.pending} included={agent.included} change={agent.include} />
       <MemoryControl key={chat.fileId + chat.page.id} room={room} fileId={chat.fileId} pageId={chat.page.id}
         targets={scope.targets} message={composer(active ? `reply:${active.id}` : draftKey).body} />
@@ -165,12 +166,13 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
     </div>
     {agent.included.length > 0 && <p className="mb-2 text-xs text-muted-foreground">{providers[agent.provider]} gets the selected notes and links. Screenshots are sent only if supported.</p>}
     <CommentComposer key={active?.id ?? draftKey} {...composer(active ? `reply:${active.id}` : draftKey)}
-      label="Message" placeholder="Describe a change or ask a question…" submit="Send"
+      label="Message" placeholder={agent.exploring ? "Describe the frame and constraints to keep…" : "Describe a change or ask a question…"} submit={agent.exploring ? "Preview" : "Send"}
       disabled={!online || !!agent.pending || !!scope.error || !!active && (!currentDetail || !!error)}
-      controls={<NativeSelect aria-label="Agent" value={agent.provider} disabled={!!agent.pending}
+      controls={<><NativeSelect aria-label="Agent" value={agent.provider} disabled={!!agent.pending}
         onChange={e => agent.choose(e.target.value as Provider)}>
         {Object.entries(providers).map(([id, name]) => <NativeSelectOption key={id} value={id}>{name}</NativeSelectOption>)}
-      </NativeSelect>}
+      </NativeSelect>
+      <Button type="button" size="sm" variant="ghost" disabled={!!agent.pending} aria-pressed={agent.exploring} onClick={agent.toggleExplore}>Explore layouts</Button></>}
       onSubmit={async (body, mentions) => {
         const thread = active ? await room.replyComment(active.id, body, mentions) :
           await room.createComment(draft ?? { pageId: chat.page.id, nodeId: null, x: 0, y: 0, unpinned: true }, body, mentions);
@@ -196,9 +198,9 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
     <div className="comments-rule" aria-hidden />
     {chat && !active && !showHistory ? <div className="chat-start">
       <IconSparkles aria-hidden />
-      <h3>{scope?.targets.length ? "What would you like to change?" : "What would you like to design?"}</h3>
-      <p>{pinned ? "Describe what should change at the pin." : scope?.targets.length ? "Select a design to focus the chat, or work on the whole page." : "Describe a frame to create it here. Then keep refining it in this chat."}</p>
-      <p>Messages are shared in this file. Your agent receives recent messages, design source and file memory, and applies changes directly.</p>
+      <h3>{agent.exploring ? "Compare layouts" : scope?.targets.length ? "What would you like to change?" : "What would you like to design?"}</h3>
+      <p>{agent.exploring ? "Select a frame to redesign it, or clear the selection for a new frame. Compare two or three options before applying one." : pinned ? "Describe what should change at the pin." : scope?.targets.length ? "Select a design to focus the chat, or work on the whole page." : "Describe a frame to create it here. Then keep refining it in this chat."}</p>
+      <p>Messages are shared in this file. Your agent receives recent messages, design source and file memory{agent.exploring ? "." : ", and applies changes directly."}</p>
     </div> : draft && !active ? <div className="comment-draft">
       <p className="comment-location">{label(draft)}</p>
       <CommentComposer key={draftKey} {...composer(draftKey)} label="Your comment" placeholder="What could be better here?" submit="Post comment" disabled={!online} suggestionsBelow
@@ -230,6 +232,7 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
               </div>
               <p><MentionText body={message.body} mentions={message.mentions} userId={userId} /></p>
               {chat && inspection && message === currentDetail.messages.at(-1) && message.author.agent && <>
+                {inspection.layout && <MemoryControl room={room} fileId={chat.fileId} pageId={chat.page.id} targets={[]} message="" layout={inspection.layout} />}
                 {inspection.screenshot && <Button asChild size="sm" variant="link"><a download="sharpner-check.jpg" href={`data:image/jpeg;base64,${inspection.screenshot}`}>Screenshot</a></Button>}
                 {inspection.draft && <Button asChild size="sm" variant="link"><a download="sharpner-draft.json" href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(inspection.draft))}`}>Download draft</a></Button>}
               </>}
@@ -274,6 +277,7 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
       </div>
     </>}
     {chatBox}
+    {agent.review && <ExploreLayouts review={agent.review} opener={panel.current?.querySelector("textarea") ?? null} />}
     {!online && <p className="comment-offline" role="status">Reconnecting… Your draft is kept here.</p>}
   </aside>;
 }

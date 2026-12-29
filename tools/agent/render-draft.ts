@@ -11,6 +11,7 @@ export type Draft = {
   height?: number | null;
   design: DesignSystem;
   screenshot?: boolean;
+  compareLayouts?: boolean;
 };
 
 export type Inspection = Measurements & {
@@ -130,7 +131,7 @@ async function inspect(page: Page, draft: Draft, tailwind: string): Promise<Insp
 
   if (draft.height == null) await fitViewport(page, width);
 
-  const measurements = await page.evaluate(measure);
+  const measurements = await page.evaluate(measure, draft.compareLayouts);
   const screenshot = draft.screenshot ? await capture(page) : undefined;
 
   return { ...measurements, screenshot };

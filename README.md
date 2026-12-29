@@ -76,7 +76,15 @@ applicable saved rules and up to two unchanged approved examples to the chosen
 provider. The examples are read only. Even a blank page can use the file's
 components and its library.
 
-Chat checks up to six changed designs offline in local Chromium. Set `CHROME_BIN`
+Use **Explore layouts** to compare two or three options before changing the canvas.
+Select one frame to redesign it in place, or clear the selection in an unpinned
+chat to create a frame. Describe what to keep and press **Preview**. Switch
+between the checked screenshots and read each tradeoff. **Cancel** keeps your
+message and discards the options. Applying one layout saves a single change in
+Version history. **Remember** on the latest reply opens a preference in Memory
+for you to review and save. Options expire after ten minutes.
+
+Ordinary Chat checks up to six changed designs offline in local Chromium. Set `CHROME_BIN`
 to its executable if Sharpner cannot find it. Checks skip authored scripts,
 network resources and interactions. New issues such as horizontal overflow can
 trigger one more request to the same provider with the draft and diagnostics.

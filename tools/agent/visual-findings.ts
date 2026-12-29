@@ -18,10 +18,11 @@ export type Measurements = {
   findings: Finding[];
   text: string;
   rowHeight?: number;
+  structure?: string;
 };
 
 // Serialized by Puppeteer. Keep all DOM access inside this function.
-export function measure(): Measurements {
+export function measure(compareLayouts = false): Measurements {
   const elements = document.querySelectorAll("*");
 
   if (elements.length > 5000) throw new Error("Too many elements");
@@ -61,7 +62,30 @@ export function measure(): Measurements {
 
   if (findings.length > 100 || text.length > 400_000) throw new Error("Draft too large");
 
-  return { findings, text, rowHeight: uniformRows() };
+  return {
+    findings,
+    text,
+    rowHeight: uniformRows(),
+    structure: compareLayouts ? layoutStructure() : undefined,
+  };
+
+  function layoutStructure(): string {
+    const groups: string[] = [];
+
+    for (const element of elements) {
+      if (element.childElementCount < 2 || !element.getClientRects().length) continue;
+
+      const style = getComputedStyle(element);
+      const direction = style.display.includes("flex") ? style.flexDirection : "";
+      const columns = style.display.includes("grid")
+        ? style.gridTemplateColumns.split(" ").length
+        : "";
+
+      groups.push([style.display, direction, columns, element.childElementCount].join("/"));
+    }
+
+    return JSON.stringify(groups);
+  }
 
   function checkClipping(el: Element) {
     const style = getComputedStyle(el);
