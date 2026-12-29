@@ -69,8 +69,6 @@ function Prototype({ path, room, selected }: PrototypeProps) {
   return <Editor room={room} path={path} selected={selected} saved={saved} onSave={setSaved} />;
 }
 
-const connected = "open";
-
 type EditorProps = PrototypeProps & { saved: Flow | null; onSave: (flow: Flow) => void };
 
 function reference(node: CanvasNode): FlowFrame {
@@ -93,7 +91,7 @@ function Editor({ room, path, selected, saved, onSave }: EditorProps) {
   const [error, setError] = useState("");
   const [playing, setPlaying] = useState(false);
   const play = useRef<HTMLButtonElement>(null);
-  const online = room.status === connected;
+  const online = room.status === "open";
   const stale = draft ? staleFrames(draft, room.nodes) : [];
   const valid = online && stale.length === 0;
 
@@ -143,11 +141,9 @@ function Editor({ room, path, selected, saved, onSave }: EditorProps) {
     setDraft(next);
   };
 
-  const editable = online && !busy;
-
   return (
     <div className="grid min-w-0 gap-4 text-xs">
-      <fieldset disabled={!editable} className="grid min-w-0 gap-4">
+      <fieldset disabled={!online || busy} className="grid min-w-0 gap-4">
         <Definition flow={flow} change={change} frames={frames} room={room} />
         <Issues flow={flow} room={room} change={change} stale={stale} problem={problem} />
       </fieldset>
@@ -210,7 +206,7 @@ type Edit = { flow: Flow; room: Room; change: (next: Flow) => void };
 type IssuesProps = Edit & { stale: FlowFrame[]; problem: string | null };
 
 function Issues({ flow, room, change, stale, problem }: IssuesProps) {
-  if (room.status !== connected) return <p role="alert">Reconnect to save or play this flow.</p>;
+  if (room.status !== "open") return <p role="alert">Reconnect to save or play this flow.</p>;
 
   if (!stale.length) return problem && <p role="alert">{problem}</p>;
 
