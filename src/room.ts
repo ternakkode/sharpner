@@ -58,6 +58,7 @@ export class Room {
   private listeners = new Set<() => void>();
   private wanted = new Set<string>();
   private inflight = new Map<string, number>();
+  private flowSource: string | null = null;
   private visibleSources = new Set<string>();
   private designNodes = new Map<string, CanvasNode>();
   private frameSources = new Map<string, number>();
@@ -331,8 +332,22 @@ export class Room {
     this.reconcileSources();
   }
 
+  needFlowSource(id: string | null) {
+    this.flowSource = id;
+    this.trimSources();
+    this.reconcileSources();
+  }
+
+  designReady() {
+    for (const node of this.designNodes.values()) {
+      if (this.sources.get(node.id)?.rev !== node.rev) return false;
+    }
+    return true;
+  }
+
   private reconcileSources() {
     const needed = new Set([...this.designNodes.keys(), ...this.visibleSources]);
+    if (this.flowSource) needed.add(this.flowSource);
     for (const id of this.wanted) {
       const node = this.nodes.get(id);
       if (!needed.has(id) || !node || this.sources.get(id)?.rev === node.rev) this.wanted.delete(id);
@@ -379,7 +394,7 @@ export class Room {
     // The limits apply to the reusable screen cache, evicting only the least recently needed entries.
     for (const [id] of this.frameSources) {
       if (this.frameSources.size <= MAX_CACHED_FRAMES && this.frameSourceBytes <= MAX_CACHED_SOURCE_BYTES) break;
-      if (!this.visibleSources.has(id)) this.forgetSource(id);
+      if (id !== this.flowSource && !this.visibleSources.has(id)) this.forgetSource(id);
     }
   }
 

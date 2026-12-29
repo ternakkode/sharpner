@@ -19,6 +19,7 @@ import { familySpecimens, parseExamples, specimenLegend, specimenThemes, specime
 import { viewerMessage } from "./viewer-message";
 import { ViewerAccess } from "./viewer-access";
 import { PRESENCE_GRACE_MS, PRESENCE_SILENT_MS } from "../shared/presence";
+import { flowFrames, staleFrames, type Flow } from "../shared/flow";
 import { VersionHistory, VERSION_SCHEMA } from "./versions";
 import { Comments, COMMENT_SCHEMA } from "./comments";
 import { DELETE_COMMENT_DENIED, mayDeleteMessage, mayDeleteThread } from "../shared/comments";
@@ -742,6 +743,24 @@ export class FileRoom extends DurableObject<Env> {
 
     if (version !== this.meta("designRev")) return this.libraryInfo();
     return (this.library = { fileId: libraryId, name: row.name, design, catalog });
+  }
+
+  flow(): Flow | null {
+    return JSON.parse(this.meta("prototypeFlow") ?? "null");
+  }
+
+  saveFlow(fileId: string, flow: Flow): Flow | null {
+    const saved = this.ctx.storage.transactionSync(() => {
+      if ((this.flow()?.revision ?? 0) !== flow.revision) return null;
+      const ids = new Set(flowFrames(flow).map((frame) => frame.id));
+      const nodes = new Map(this.nodes([...ids]).map((node) => [node.id, node]));
+      if (staleFrames(flow, nodes).length) return null;
+      const next = { ...flow, revision: flow.revision + 1 };
+      this.setMeta("prototypeFlow", JSON.stringify(next));
+      return next;
+    });
+    if (saved) this.touch(fileId);
+    return saved;
   }
 
   listVersions() { return this.versions.list(); }

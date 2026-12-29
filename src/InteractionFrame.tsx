@@ -1,3 +1,4 @@
+import { flowInputs } from "../shared/flow-inputs";
 import { useEffect, useRef, useState } from "react";
 import { interactionDocument, interactionReply, INTERACTION_READY_TIMEOUT_MS, INTERACTION_SANDBOX } from "../shared/interaction-document";
 import type { DesignSystem } from "../shared/types";
@@ -9,6 +10,7 @@ type Props = {
   width: number;
   height: number;
   title?: string;
+  inputs?: Map<string, string>;
   onStop: (reason?: "timeout") => void;
 };
 
@@ -16,11 +18,11 @@ type Props = {
  * One disposable executable document. Each mount is one session: the parent changes `key` to
  * restart (Reset, or a change to the source, size, tokens or a component it uses) and unmounts it to stop.
  */
-export function InteractionFrame({ id, html, design, width, height, title, onStop }: Props) {
+export function InteractionFrame({ id, html, design, width, height, title, onStop, inputs }: Props) {
   // Props are fixed for the lifetime of a session; a change arrives as a new key.
   const [session] = useState(() => {
     const token = crypto.randomUUID();
-    return { token, doc: interactionDocument(html, { base: location.origin, token, design }) };
+    return { token, doc: interactionDocument(html, { base: location.origin, token, design, flowInputs: inputs && (inputs.get(id) ?? "") }) };
   });
   const [ready, setReady] = useState(false);
   const iframe = useRef<HTMLIFrameElement>(null);
@@ -30,13 +32,18 @@ export function InteractionFrame({ id, html, design, width, height, title, onSto
   useEffect(() => {
     const timer = setTimeout(() => stopRef.current("timeout"), INTERACTION_READY_TIMEOUT_MS);
     const receive = (event: MessageEvent) => {
-      const reply = interactionReply(event, iframe.current?.contentWindow ?? null, session.token);
+      const source = iframe.current?.contentWindow ?? null;
+      const reply = interactionReply(event, source, session.token);
+      if (inputs) {
+        const values = flowInputs(event, source, session.token);
+        if (values !== null) inputs.set(id, values);
+      }
       if (reply?.type === "sharpner:interaction-exit") stopRef.current();
       else if (reply) { clearTimeout(timer); setReady(true); }
     };
     addEventListener("message", receive);
     return () => { clearTimeout(timer); removeEventListener("message", receive); };
-  }, [session]);
+  }, [session, inputs, id]);
 
   useEffect(() => {
     if (!ready) return;

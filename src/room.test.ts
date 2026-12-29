@@ -101,6 +101,25 @@ const supply = (socket: Socket, id: string, source = `<p>${id}</p>`, rev = 1) =>
 const synced = (socket: Socket, id: string, patch: Partial<CanvasNode>) =>
   socket.receive({ type: "sync", nodes: [{ ...(room.nodes.get(id) ?? node(id)), ...patch }], by: null });
 
+it("keeps a flow source outside canvas demand and waits for current design definitions", async () => {
+  const socket = start([node("list"), node("detail", { pageId: "page_two" }), node("button", { kind: "component" })]);
+  room.needFlowSource("detail");
+  room.needSources(["list"]);
+  await tick();
+  expect(sourceIds(socket)).toEqual(["button", "detail", "list"]);
+  expect(room.designReady()).toBe(false);
+  supply(socket, "button");
+  expect(room.designReady()).toBe(true);
+  synced(socket, "button", { rev: 2 });
+  expect(room.designReady()).toBe(false);
+  supply(socket, "button", "new", 2);
+  expect(room.designReady()).toBe(true);
+  supply(socket, "detail", "x".repeat(4_200_000));
+  expect(room.sources.has("detail")).toBe(true);
+  room.needFlowSource(null);
+  expect(room.sources.has("detail")).toBe(false);
+});
+
 describe("file cover selection", () => {
   it("syncs cover choices and reconnects without invalidating layout", () => {
     const socket = start([node("cover"), node("other")]);
