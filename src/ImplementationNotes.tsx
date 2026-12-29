@@ -79,7 +79,7 @@ function Snapshot({ fileId, room, selected }: SelectionProps) {
         </NativeSelect>
       )}
       {useFlow && flow ? (
-        <Preview key="flow" path={path} room={room} request={{ flowRevision: flow.revision }} />
+        <Preview path={path} room={room} request={{ flowRevision: flow.revision }} />
       ) : (
         <Selected path={path} room={room} selection={selection} />
       )}
