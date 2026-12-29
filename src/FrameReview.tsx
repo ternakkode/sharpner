@@ -68,13 +68,18 @@ function ReviewBody({ chat, frame, close, ...props }: BodyProps) {
       json: { fileId, pageId, target: { id, rev } },
       signal: controller.signal,
     })
-      .then(setData)
+      .then((review) => {
+        if (controller.signal.aborted) return;
+
+        props.room.reviews.set(id, { rev, checks: review.checks });
+        setData(review);
+      })
       .catch((e: Error) => {
         if (!controller.signal.aborted) setError(e.message);
       });
 
     return () => controller.abort();
-  }, [fileId, pageId, id, rev]);
+  }, [fileId, pageId, id, rev, props.room]);
 
   if (error) return <p role="alert">{error}</p>;
 

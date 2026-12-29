@@ -3,6 +3,7 @@ import { IconCheck as Check, IconChevronDown as ChevronDown, IconFileText as Fil
 import { api, localChat, HttpError, type FileInfo, type User, type Workspace } from "./api";
 import { Avatar } from "./Avatar";
 import { FlowDialog } from "./flow/FlowDialog";
+import { ImplementationNotes } from "./ImplementationNotes";
 import { VersionHistory } from "./VersionHistory";
 import { FrameReview } from "./FrameReview";
 import { providers } from "../shared/agent";
@@ -128,7 +129,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
   const [draftComment, setDraftComment] = useState<CommentAnchor | null>(null);
   const [commentFocus, setCommentFocus] = useState<{ id: string; request: number } | null>(null);
-  const [dialog, setDialog] = useState<"help" | "versions" | "flow" | null>(null);
+  const [dialog, setDialog] = useState<"help" | "versions" | "flow" | "notes" | null>(null);
   // Hide UI clears the notches, toolbars and comments column off the canvas. Starting or opening a comment brings them back.
   const [uiHidden, setUiHidden] = useState(false);
   useEffect(() => { if (commentMode || draftComment || activeCommentId) setUiHidden(false); }, [commentMode, draftComment, activeCommentId]);
@@ -390,6 +391,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
               {!readOnly && <>
                 <DropdownMenuItem onSelect={() => { pendingFileAction.current = () => void renameFile(); }}><Pencil aria-hidden />Rename file…</DropdownMenuItem>
                 {chat && <DropdownMenuItem onSelect={() => { pendingFileAction.current = () => setDialog("flow"); }}><IconPlayerPlay aria-hidden />Prototype flow</DropdownMenuItem>}
+                {chat && <DropdownMenuItem onSelect={() => { pendingFileAction.current = () => setDialog("notes"); }}><FileText aria-hidden />Implementation notes</DropdownMenuItem>}
                 {chat && <DropdownMenuItem onSelect={() => { pendingFileAction.current = () => setDialog("versions"); }}><IconHistory aria-hidden />Version history</DropdownMenuItem>}
                 <DropdownMenuSeparator />
               </>}
@@ -465,6 +467,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
         </nav>
       </div>}
       {chat && <FlowDialog fileId={file.id} room={room} selected={selected[0]?.id} open={dialog === "flow"} onClose={() => setDialog(null)} />}
+      {chat && <ImplementationNotes fileId={file.id} room={room} selected={selected} open={dialog === "notes"} onClose={() => setDialog(null)} />}
       {chat && <VersionHistory fileId={file.id} open={dialog === "versions"} onClose={() => setDialog(null)} />}
       <ResponsiveDialog title="Canvas controls" open={dialog === "help"} onOpenChange={(next) => setDialog(next ? "help" : null)}>
         <div className="canvas-help">

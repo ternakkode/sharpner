@@ -1,3 +1,4 @@
+import type { WidthCheck } from "../shared/frame-review";
 import { selectThumbnail } from "../shared/thumbnails";
 import { reloadIfStale } from "./stale-build";
 import { layoutHeight } from "../shared/layout";
@@ -31,6 +32,7 @@ export class Room {
   comments = new Map<string, CommentThread>();
   /** Frame id -> its approval. Empty for public view links. */
   approvals = new Map<string, Approval>();
+  reviews = new Map<string, { rev: number; checks: WidthCheck[] }>();
   library: LibraryInfo | null = null;
   /** Explicit workspace-card cover; null lets the server choose automatically. */
   coverNodeId: string | null = null;
@@ -418,6 +420,7 @@ export class Room {
     this.agentDone.delete(id);
     this.appeared.delete(id);
     this.approvals.delete(id);
+    this.reviews.delete(id);
     if (this.designNodes.delete(id)) this.designRevision++;
   }
 

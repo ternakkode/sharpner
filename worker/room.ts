@@ -1,3 +1,4 @@
+import { implementationNotes, type NotesFile, type NotesRequest } from "./implementation-notes";
 import { hasSource as isRendered, type AgentReply, type Provider } from "../shared/agent";
 import type { MemoryChange, MemorySnapshot } from "../shared/memory";
 import { changeMemory, readMemory, storedMemory, ruleReferences } from "./memory";
@@ -577,6 +578,21 @@ export class FileRoom extends DurableObject<Env> {
 
       return readMemory(this.contextRevision(), next, file);
     });
+  }
+
+  async implementationNotes(info: NotesFile, request: NotesRequest) {
+    const { file, library, memory } = await this.memoryInputs();
+
+    if (this.contextRevision() !== memory.revision) return null;
+
+    const own = file.definitions.filter(d => d.kind === "component");
+
+    return implementationNotes({
+      file: info, pages: file.pages, memory, design: file.design, designRevision: file.designRevision,
+      components: [...(library?.catalog?.primitives ?? []), ...own], flow: this.flow(),
+      node: id => this.node(id), metadata: file.frame, approval: id => this.approval(id),
+      links: id => this.frameStates(id),
+    }, request);
   }
 
   async chatContext(input: ChatInput, includeRenderer = false) {
