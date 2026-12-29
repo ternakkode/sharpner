@@ -14,11 +14,11 @@ import { catalogSectionIds, childrenOf, familyRuns, layoutHeight, layoutRects } 
 import { familySpecimens, parseExamples, specimenLegend, specimenThemes, specimenWidth, type ComponentExample, type Specimen } from "../shared/catalog-specimens";
 import { viewerMessage } from "./viewer-message";
 import { ViewerAccess } from "./viewer-access";
-import { PRESENCE_SILENT_MS } from "../shared/presence";
+import { PRESENCE_GRACE_MS, PRESENCE_SILENT_MS } from "../shared/presence";
 import { Comments, COMMENT_SCHEMA } from "./comments";
 import { DELETE_COMMENT_DENIED, mayDeleteMessage, mayDeleteThread } from "../shared/comments";
 import { approvable, type Approval } from "../shared/approvals";
-import { presenceMessage } from "./presence";
+import { idleMs, presenceMessage } from "./presence";
 import { backfilling, THUMBNAIL_POLICY } from "./thumbnail-policy";
 import { themeLabel } from "../shared/themes";
 import { bakeTheme } from "../shared/bake-theme";
@@ -32,8 +32,8 @@ import {
 /** `shareToken` marks a view-only link viewer: anonymous, invisible to others, and unable to edit. */
 type Attachment = {
   cid: string; fileId: string; origin: string; actor: Actor; presence: Presence;
-  /** When this browser last sent its presence, and when that presence last changed. */
-  seenAt: number; activeAt: number;
+  /** When this browser last sent its presence, when it was last used, and since when it is suspected to be gone. */
+  seenAt: number; activeAt: number; suspectAt?: number;
   shareToken?: string;
 };
 const VIEWER: Actor = { id: "link-viewer", name: "Viewer", avatar: null };
@@ -532,6 +532,11 @@ export class FileRoom extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment;
       if (ws.readyState !== WebSocket.OPEN || att.shareToken || Date.now() - att.seenAt < PRESENCE_SILENT_MS) continue;
+      if (!att.suspectAt) {
+        ws.serializeAttachment({ ...att, suspectAt: Date.now() });
+        continue;
+      }
+      if (Date.now() - att.suspectAt < PRESENCE_GRACE_MS) continue;
       ws.close(4001, "Silent; reconnect");
       this.broadcast({ type: "peer.leave", cid: att.cid }, ws);
     }
@@ -1507,7 +1512,7 @@ export class FileRoom extends DurableObject<Env> {
       origin: req.headers.get("x-origin")!,
       actor: shareToken ? VIEWER : JSON.parse(req.headers.get("x-actor")!) as Actor,
       presence: { pageId: null, selection: [], cursor: null },
-      seenAt: Date.now(), activeAt: Date.now(),
+      seenAt: Date.now(), activeAt: 0,
       ...(shareToken ? { shareToken } : {}),
     };
     this.setMeta("fileId", att.fileId);
@@ -1557,7 +1562,8 @@ export class FileRoom extends DurableObject<Env> {
       const changed = JSON.stringify(att.presence) !== JSON.stringify(parsed.data);
       att.presence = parsed.data;
       att.seenAt = Date.now();
-      if (changed) att.activeAt = att.seenAt;
+      att.activeAt = att.seenAt - idleMs.parse(msg.idleMs);
+      delete att.suspectAt;
       ws.serializeAttachment(att);
       // A repeat, about once a minute from each open tab: the moment to look for browsers that vanished.
       if (!changed) return this.dropSilent();

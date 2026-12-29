@@ -112,7 +112,8 @@ Running it on your own machine is the intended use. A deployment gives out no de
 until you name its host in `ALLOWED_HOSTS`, and from then on it is open to anybody who
 finds it. Put a login in front of the whole host first, such as
 [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/).
-Agents have to pass that login too.
+Agents have to pass that login too. Let `/a/*` past it: the browser that makes previews and
+screenshots loads uploaded images from there, and every address holds a random key.
 
 ```sh
 pnpm exec wrangler login

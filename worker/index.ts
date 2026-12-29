@@ -264,7 +264,8 @@ api.get("/files/:id/ws", async (c) => {
   const user = c.get("user");
   const file = await fileFor(c.env, user.id, c.req.param("id"));
   if (!file) return c.json({ error: "not found" }, 404);
-  await c.env.DB.prepare(`UPDATE users SET last_file_id = ? WHERE id = ?`).bind(file.id, user.id).run();
+  // A tab that reconnects by itself is not the file the member opened last.
+  if (c.req.query("reconnect") === undefined) await c.env.DB.prepare(`UPDATE users SET last_file_id = ? WHERE id = ?`).bind(file.id, user.id).run();
   const headers = new Headers(c.req.raw.headers);
   headers.delete("x-share-token");
   headers.set("x-file", file.id);

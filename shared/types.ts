@@ -132,7 +132,8 @@ export type LibraryInfo = { fileId: string; name: string; design: DesignSystem; 
 
 /** Browsers only view and present. Canvas changes come from agents through MCP. */
 export type ClientMsg =
-  | { type: "presence"; presence: Presence }
+  /** idleMs: how long ago the member last did something in this browser. */
+  | { type: "presence"; presence: Presence; idleMs: number }
   | { type: "source"; ids: string[] };
 
 export type ServerMsg =

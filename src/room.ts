@@ -97,6 +97,10 @@ export class Room {
     this.pageCache.clear();
   }
 
+  /** Whether this room was connected before, and when the member last did something in it. */
+  private opened = false;
+  private usedAt = Date.now();
+
   /** All delayed work belongs to this room and stops when its editor closes. */
   private later(fn: () => void, ms: number) {
     const timer = setTimeout(() => {
@@ -111,13 +115,14 @@ export class Room {
 
   private connect() {
     if (this.closed) return;
-    const path = this.shareToken ? `/api/shared/${this.shareToken}/ws` : `/api/files/${this.fileId}/ws`;
+    const path = this.shareToken ? `/api/shared/${this.shareToken}/ws` : `/api/files/${this.fileId}/ws${this.opened ? "?reconnect" : ""}`;
     const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${path}`;
     const ws = (this.ws = new WebSocket(url));
     this.status = "connecting";
     ws.onopen = () => {
       this.retry = 0;
-      this.sendRaw({ type: "presence", presence: this.presence });
+      this.opened = true;
+      this.sendPresence();
       if (!this.shareToken) this.repeatPresence(ws);
     };
     ws.onmessage = (e) => {
@@ -142,7 +147,7 @@ export class Room {
   private repeatPresence(ws: WebSocket) {
     this.later(() => {
       if (this.ws !== ws) return;
-      this.sendRaw({ type: "presence", presence: this.presence });
+      this.sendPresence();
       this.repeatPresence(ws);
     }, PRESENCE_REPEAT_MS);
   }
@@ -507,12 +512,17 @@ export class Room {
 
   // ---- presence --------------------------------------------------------------
 
+  private sendPresence() {
+    this.sendRaw({ type: "presence", presence: this.presence, idleMs: Date.now() - this.usedAt });
+  }
+
   setPresence(patch: Partial<Presence>) {
     this.presence = { ...this.presence, ...patch };
+    this.usedAt = Date.now();
     if (this.presenceTimer) return;
     this.presenceTimer = this.later(() => {
       this.presenceTimer = null;
-      this.sendRaw({ type: "presence", presence: this.presence });
+      this.sendPresence();
     }, 40);
   }
 

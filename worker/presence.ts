@@ -6,3 +6,6 @@ export const presenceMessage = z.object({
   selection: z.array(z.string().max(200)).max(500),
   cursor: z.object({ x: z.number().finite(), y: z.number().finite() }).nullable(),
 });
+
+/** How long the browser has been unused. A missing or invalid value counts as in use now. */
+export const idleMs = z.number().finite().nonnegative().catch(0);

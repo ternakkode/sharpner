@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Actor, Presence, ServerMsg } from "../shared/types";
-import { PRESENCE_SILENT_MS } from "../shared/presence";
+import { PRESENCE_GRACE_MS, PRESENCE_SILENT_MS } from "../shared/presence";
 import { ViewerAccess } from "./viewer-access";
 
 vi.mock("cloudflare:workers", () => ({ DurableObject: class {} }));
@@ -9,7 +9,7 @@ import { FileRoom } from "./room";
 const member: Actor = { id: "local-member", name: "Member", avatar: null };
 const token = "A".repeat(43);
 type Attachment = {
-  cid: string; fileId: string; origin: string; actor: Actor; presence: Presence; seenAt: number; activeAt: number;
+  cid: string; fileId: string; origin: string; actor: Actor; presence: Presence; seenAt: number; activeAt: number; suspectAt?: number;
   shareToken?: string;
 };
 
@@ -64,23 +64,35 @@ describe("FileRoom member sockets", () => {
   });
 
   it("drops a browser that went silent, so agents and peers no longer see it", () => {
-    const gone = socket({ cid: "laptop", seenAt: Date.now() - PRESENCE_SILENT_MS }), here = socket({ cid: "desktop" });
+    const gone = socket({ cid: "laptop", seenAt: 0, suspectAt: Date.now() - PRESENCE_GRACE_MS }), here = socket({ cid: "desktop" });
     const { room } = fixture(gone, here);
     expect(room.peers().map((p) => p.cid)).toEqual(["desktop"]);
     expect(gone.close).toHaveBeenCalled();
     expect(here.send).toHaveBeenCalledWith(JSON.stringify({ type: "peer.leave", cid: "laptop" }));
   });
 
-  it("lists the browser used last first, and a repeated presence is no use", async () => {
-    const laptop = socket({ cid: "laptop", activeAt: 1, seenAt: Date.now() - 1000 }), desktop = socket({ cid: "desktop", activeAt: 2 });
+  it("gives a silent browser time to speak, because a computer that slept looks the same", async () => {
+    const ws = socket({ seenAt: Date.now() - PRESENCE_SILENT_MS });
+    const { room } = fixture(ws);
+    expect(room.peers()).toHaveLength(1);
+    expect(ws.deserializeAttachment().suspectAt).toBeDefined();
+    await room.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "presence", presence: { pageId: null, selection: [], cursor: null }, idleMs: 0 }));
+    expect(ws.deserializeAttachment().suspectAt).toBeUndefined();
+    expect(ws.close).not.toHaveBeenCalled();
+  });
+
+  it("lists the browser used last first, also after an unused one reconnects", async () => {
+    const laptop = socket({ cid: "laptop", activeAt: 0, seenAt: Date.now() - 1000 }), desktop = socket({ cid: "desktop", activeAt: Date.now() - 1000 });
     const { room } = fixture(laptop, desktop);
-    const say = (presence: Presence) => room.webSocketMessage(laptop as unknown as WebSocket, JSON.stringify({ type: "presence", presence }));
+    const say = (presence: Presence, idleMs: number) => room.webSocketMessage(laptop as unknown as WebSocket, JSON.stringify({ type: "presence", presence, idleMs }));
     const before = laptop.deserializeAttachment().seenAt;
-    await say({ pageId: null, selection: [], cursor: null });
+    await say({ pageId: null, selection: [], cursor: null }, 60_000);
     expect(laptop.deserializeAttachment().seenAt).toBeGreaterThan(before);
     expect(desktop.send).not.toHaveBeenCalled();
     expect(room.peers().map((p) => p.cid)).toEqual(["desktop", "laptop"]);
-    await say({ pageId: null, selection: ["frame"], cursor: null });
+    await say({ pageId: "page", selection: [], cursor: null }, 60_000);
+    expect(room.peers().map((p) => p.cid)).toEqual(["desktop", "laptop"]);
+    await say({ pageId: "page", selection: ["frame"], cursor: null }, 0);
     expect(desktop.send).toHaveBeenCalled();
     expect(room.peers().map((p) => p.cid)).toEqual(["laptop", "desktop"]);
   });

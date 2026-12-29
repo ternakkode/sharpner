@@ -22,6 +22,9 @@ function buildId(command: string) {
 const ALLOWED_HOSTS = String(process.env.ALLOWED_HOSTS ?? readWranglerConfig({}).vars.ALLOWED_HOSTS ?? "").toLowerCase();
 const server = { host: "127.0.0.1", port: 5199, strictPort: true, allowedHosts: ALLOWED_HOSTS.split(",").map((host) => host.trim()).filter(Boolean) };
 
+// Cloudflare's local data explorer reads and writes the database for any page on localhost, past worker/guard.ts.
+process.env.X_LOCAL_EXPLORER = "false";
+
 export default defineConfig(({ command }) => ({
   server,
   preview: server,
