@@ -23,12 +23,12 @@ export const missingVersion = "This version is no longer available.";
 type Checkpoint = Comparison & { designRev: string | null; affected: [string, number][] };
 type Restore = { ops: Op[]; check: (touched: Set<string>) => void };
 type Capture = {
-  room: Pick<FileRoom, "node" | "pages">;
+  room: Pick<FileRoom, "node" | "nodes" | "pages">;
   design: () => DesignSystem;
   designRev: () => string | null;
 };
 
-function snapshot({ room, design }: Capture, ids: string[]): Snapshot {
+function snapshot({ room, design }: Capture, ids: Iterable<string>): Snapshot {
   const nodes: SavedNode[] = [];
 
   for (const id of ids) {
@@ -88,15 +88,14 @@ export class VersionHistory {
   }
 
   capture(input: Capture, ops: Op[], agent: string): (touched: Set<string>) => void {
-    const changedIds = new Set<string>();
+    const ids = new Set<string>();
 
     for (const op of ops) {
       if (op.t !== "node.put") throw new Error("Chat can only save design sources.");
 
-      changedIds.add(op.id);
+      ids.add(op.id);
     }
 
-    const ids = [...changedIds];
     const before = snapshot(input, ids);
 
     return (touched) => {
@@ -107,21 +106,12 @@ export class VersionHistory {
 
       if (!changed) return;
 
-      const affected: Checkpoint["affected"] = [];
-
-      if (touched.size > ids.length) {
-        for (const { id, rev } of this.sql.exec<{ id: string; rev: number }>(
-          "SELECT id, rev FROM nodes",
-        )) {
-          if (touched.has(id) && !changedIds.has(id)) affected.push([id, rev]);
-        }
-      }
-
+      const dependents = [...touched].filter((nodeId) => !ids.has(nodeId));
       const comparison = JSON.stringify({
         before,
         after,
         designRev: input.designRev(),
-        affected,
+        affected: input.room.nodes(dependents).map((n) => [n.id, n.rev]),
       } satisfies Checkpoint);
 
       if (new TextEncoder().encode(comparison).length > maxBytes)
@@ -164,21 +154,12 @@ export class VersionHistory {
     if (
       saved.restoredAt !== null ||
       designRev !== input.designRev() ||
-      JSON.stringify(snapshot(input, ids)) !== JSON.stringify(after)
+      JSON.stringify(snapshot(input, ids)) !== JSON.stringify(after) ||
+      affected.some(([nodeId, rev]) => input.room.nodes([nodeId])[0]?.rev !== rev)
     )
       throw new Error(conflict);
 
-    const allowed = new Set(ids);
-
-    if (affected.length) {
-      const revisions = new Map(affected);
-
-      for (const node of this.sql.exec<{ id: string; rev: number }>("SELECT id, rev FROM nodes")) {
-        if (revisions.get(node.id) === node.rev) allowed.add(node.id);
-      }
-
-      if (allowed.size !== ids.length + affected.length) throw new Error(conflict);
-    }
+    const allowed = new Set([...ids, ...affected.map(([nodeId]) => nodeId)]);
 
     const ops = after.nodes.map((node): Op => {
       const old = before.nodes.find((n) => n.id === node.id);
