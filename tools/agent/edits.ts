@@ -59,19 +59,22 @@ ${stateInstruction}
 ${designContext(context)}`;
 }
 
-/** Agents sometimes wrap the requested JSON in a markdown fence. */
-export function replyJson(text: string): unknown {
-  return JSON.parse(text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"));
-}
+export type Answer = {
+  summary: string;
+  changes: SourceChange[];
+  frames: z.infer<typeof newFrame>[];
+};
 
-type Answer = { summary: string; changes: SourceChange[]; frames: z.infer<typeof newFrame>[] };
+export function parseReply<T>(schema: z.ZodType<T>, text: string): T {
+  return schema.parse(JSON.parse(text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1")));
+}
 
 export function readEdits({ nodes, state }: SelectionContext, text: string): Answer {
   const invalid = "The agent didn’t return a usable edit. Try a more specific request.";
   let parsed;
 
   try {
-    parsed = reply.parse(replyJson(text));
+    parsed = parseReply(reply, text);
   } catch {
     throw new Error(invalid);
   }
