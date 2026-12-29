@@ -173,3 +173,12 @@ it("guards file memory, validates explicit writes and reports concurrent saves",
   expect((await patch(change)).status).toBe(409);
   expect(mocks.update).toHaveBeenCalledWith(change);
 });
+
+it("attributes visual changes to Inspect only on the guarded agent route", async () => {
+  const visual = { ...write, visual: true };
+
+  expect((await request(visual, { ...headers, origin })).status).toBe(403);
+  expect(mocks.apply).not.toHaveBeenCalled();
+  expect((await request(visual)).status).toBe(200);
+  expect(mocks.apply.mock.calls[0][3]).toMatchObject({ name: "Inspect", agent: true });
+});

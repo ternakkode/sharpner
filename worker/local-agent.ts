@@ -1,5 +1,5 @@
 import { Hono, type HonoRequest } from "hono";
-import { providers } from "../shared/agent";
+import { providers, type Provider } from "../shared/agent";
 import { localRequest } from "../shared/chat-schema";
 import type { Op } from "../shared/types";
 import { fileFor, room } from "./data";
@@ -17,6 +17,15 @@ function isLocalAgent(req: HonoRequest, url: URL) {
     !req.raw.headers.has("sec-fetch-site") &&
     req.header("x-sharpner-agent") === "local"
   );
+}
+
+function agentActor(provider: Provider, visual = false) {
+  return {
+    id: MEMBER.id,
+    name: visual ? "Inspect" : providers[provider],
+    avatar: MEMBER.avatar_url,
+    agent: true,
+  };
 }
 
 localAgent.post("/files/:id/local-agent", async (c) => {
@@ -39,13 +48,6 @@ localAgent.post("/files/:id/local-agent", async (c) => {
   const stub = room(c.env, file.id);
 
   if (body.action === "apply") {
-    const actor = {
-      id: MEMBER.id,
-      name: providers[body.provider],
-      avatar: MEMBER.avatar_url,
-      agent: true,
-    };
-
     if (
       body.changes.some(
         (change) => !body.targets.some((t) => t.id === change.id && t.rev === change.rev),
@@ -65,6 +67,8 @@ localAgent.post("/files/:id/local-agent", async (c) => {
       id: crypto.randomUUID(),
       node: { ...frame, pageId, kind: "frame" as const },
     }));
+
+    const actor = agentActor(body.provider, body.visual);
 
     await stub.apply(file.id, url.origin, [...edits, ...created], actor, {
       threadId,

@@ -13,15 +13,30 @@ it("admits only a same-origin local editor and never runs a command supplied by 
 
   try {
     const origin = `http://127.0.0.1:${server.address().port}`;
-    const request = async (headers) =>
+    const request = async (headers, body = { command: "codex" }) =>
       (
         await fetch(origin + "/api/agent/chat", {
           method: "POST",
           headers: { "content-type": "application/json", ...headers },
-          body: JSON.stringify({ command: "codex" }),
+          body: JSON.stringify(body),
         })
       ).status;
 
+    const fileId = "ff44229a-8180-4318-80a7-30cd840b140b";
+    const turn = {
+      fileId,
+      pageId: "page",
+      threadId: "chat",
+      revision: 1,
+      provider: "codex",
+      targets: [{ id: "a", rev: 1 }],
+      element: { tag: "button", offset: 0, patch: { text: "Hello" } },
+    };
+
+    expect(await request({ origin, referer: origin + "/s/view-only" }, turn)).toBe(403);
+    expect(
+      await request({ origin, referer: origin + "/f/" + fileId }, { ...turn, targets: [] }),
+    ).toBe(400);
     expect(await request({ origin })).toBe(400);
     expect(await request({})).toBe(403);
     expect(await request({ origin: "null" })).toBe(403);

@@ -139,6 +139,27 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
+  const stage = useRef<HTMLElement>(null);
+  const inspectButton = useRef<HTMLButtonElement>(null);
+  const returnToInspect = useRef(false);
+  const [inspecting, setInspecting] = useState<CanvasNode | null>(null);
+  const stopInspect = () => {
+    setInspecting(null);
+    if (narrow) setCommentsOpen(false);
+    returnToInspect.current = true;
+  };
+  useEffect(() => {
+    if (!inspecting) {
+      if (returnToInspect.current) inspectButton.current?.focus({ preventScroll: true });
+      returnToInspect.current = false;
+      return;
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector('[role="dialog"], [role="menu"]')) stopInspect();
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [inspecting, narrow]);
   const [interactionId, setInteractionId] = useState<string | null>(null);
   const playableRef = useRef<string | null>(null);
   const [hideComponents, setHideComponents] = useHiddenComponents();
@@ -204,7 +225,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   }, [readOnly, linkedComment, room.status]);
 
   useEffect(() => {
-    if (readOnly || interactionId) return;
+    if (readOnly || interactionId || inspecting) return;
     const key = (event: KeyboardEvent) => {
       if ((event.target as HTMLElement).closest?.("input,textarea,[contenteditable=true],[role=dialog],[role=menu]")) return;
       if (event.key === "Escape") { setCommentMode(false); setCommentsOpen(false); }
@@ -221,7 +242,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [readOnly, draftComment, interactionId, commentMode, room.status]);
+  }, [readOnly, draftComment, interactionId, inspecting, commentMode, room.status]);
 
   useEffect(() => {
     if (!page) return;
@@ -231,6 +252,11 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
 
   // Drop selected nodes that no longer exist, and share the selection with agents and peers.
   useEffect(() => room.setPresence({ selection: liveSelection }), [liveSelection.join(",")]);
+
+  const inspectingId = inspecting && chat && commentsOpen && !uiHidden && !interactionId && !commentMode &&
+    page?.id === inspecting.pageId && liveSelection.length === 1 && liveSelection[0] === inspecting.id &&
+    room.nodes.get(inspecting.id)?.kind === "frame" ? inspecting.id : undefined;
+  useEffect(() => { if (!inspectingId) setInspecting(null); }, [inspectingId]);
 
   if (room.status === "gone") return <Notice title="This file was deleted" message="Someone in the workspace removed it." action={<Button asChild size="lg"><Link href="/">Back to files</Link></Button>} />;
   if (room.status === "denied") return <Notice title="This link isn’t shared anymore" message="Ask someone in the workspace for a new link." action={<Button asChild size="lg"><a href="/">Open Sharpner</a></Button>} />;
@@ -262,10 +288,10 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
   return (
     <div className={cn("editor shell", commentsShown && "comments-open", uiHidden && "ui-hidden")} ref={trackKeyboardInset}>
-      <main className={cn("stage", commentsShown && "comments-open")}>
+      <main ref={stage} className={cn("stage", commentsShown && "comments-open")}>
         {page ? (
           <Canvas key={page.id} room={room} fileId={file.id} pageId={page.id} selection={liveSelection} selectionFocus={selectionFocus} onSelect={selectNodes} onMarqueeSelection={setMarqueeSelection} readOnly={readOnly} hideComponents={hidingComponents}
-            interactionId={playbackValid ? interactionId : null} onInteract={setInteractionId}
+            inspectingId={inspectingId} interactionId={playbackValid ? interactionId : null} onInteract={setInteractionId}
             commentMode={commentMode} chatOpen={chat && commentsShown} onChat={chat ? openChat : undefined} onCommentMode={readOnly ? undefined : (on) => on ? startComment() : setCommentMode(false)}
             activeCommentId={activeCommentId} commentFocus={commentFocus} onOpenComment={selectComment} draftComment={commentsOpen ? draftComment : null}
             onPlaceComment={(anchor) => { setDraftComment(anchor); setActiveCommentId(null); setCommentMode(false); setCommentsOpen(true); }} />
@@ -293,6 +319,18 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
             {!chat && <span className="selection-agents">visible to agents</span>}
             {selected.length === 1 && <DesignDates node={selected[0]!} />}
             {selected.length === 1 && <ApprovalButton room={room} node={selected[0]!} />}
+            {chat && playable?.kind === "frame" && (
+              <Button ref={inspectButton} size="lg" variant="secondary" className="selection-action inspect-action" disabled={room.status !== "open"}
+                onClick={() => {
+                  setInspecting(playable);
+                  const anchor = activeCommentId && room.comments.get(activeCommentId)?.anchor;
+                  if (anchor && !anchor.unpinned && anchor.nodeId !== playable.id) setActiveCommentId(null);
+                  setDraftComment(null);
+                  openChat();
+                }}>
+                <IconSearch aria-hidden />Inspect
+              </Button>
+            )}
             {playable && <Tooltip><TooltipTrigger asChild>
               <Button size="lg" className="selection-action" disabled={room.status !== "open"} onClick={() => setInteractionId(playable.id)}>
                 <IconPlayerPlay aria-hidden />Interact<kbd className="selection-kbd" aria-hidden>↵</kbd>
@@ -301,7 +339,8 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
           </div>
         )}
       </main>
-      {!readOnly && <CommentsPanel chat={chat && page ? { fileId: file.id, page, selection: selected, focus: focusNodes } : undefined} room={room} userId={user.id} owner={meta.workspace.role === "owner"} open={commentsShown} activeId={activeCommentId} draft={draftComment}
+      {!readOnly && <CommentsPanel chat={chat && page ? { fileId: file.id, page, selection: selected, focus: focusNodes,
+        inspect: inspectingId && inspecting && stage.current ? { session: inspecting, stage: stage.current, close: stopInspect } : undefined } : undefined} room={room} userId={user.id} owner={meta.workspace.role === "owner"} open={commentsShown} activeId={activeCommentId} draft={draftComment}
         onSelect={selectComment} onNew={startComment} onClose={closeComments} onCancelDraft={() => setDraftComment(null)} />}
       {/* Keyboard interaction with the notches and their panels (portaled, but still React children) must not select, delete, or pan the canvas. */}
       {uiHidden ? <div className="editor-notch editor-navigation notch notch-tl" onKeyDown={stop}>

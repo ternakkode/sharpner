@@ -52,7 +52,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-async function turn() {
+async function turn(element) {
   const calls = [];
   const server = createServer();
 
@@ -86,7 +86,8 @@ async function turn() {
       },
       body: JSON.stringify({
         fileId: "2f54bc31-374a-43ac-b622-2b534af9f8c3",
-        referenceIds: [context.references[0].id],
+        referenceIds: element?.patch ? undefined : [context.references[0].id],
+        element,
         targets: [{ id: "n", rev: 7 }],
         revision: 3,
         threadId: "test",
@@ -103,6 +104,27 @@ async function turn() {
     server.close();
   }
 }
+
+it.skipIf(!localChromium())(
+  "never uses a full frame repair for a scoped change or sends visual edits to an agent",
+  async () => {
+    const target = { tag: "p", offset: 0 };
+    const visual = await turn({ ...target, patch: { text: "Done" } });
+
+    expect(askAgent).not.toHaveBeenCalled();
+    expect(visual.applied.visual).toBe(true);
+    expect(visual.applied.changes[0].source).toBe(original.replace("Before", "Done"));
+    respond(JSON.stringify({ summary: "Changed", patch: { text: "W".repeat(150) } }));
+    const spoken = await turn(target);
+
+    expect(askAgent).toHaveBeenCalledTimes(1);
+    expect(askAgent.mock.calls[0][1]).not.toContain("testPNG");
+    expect(askAgent.mock.calls[0][3]).toEqual(context.references);
+    expect(spoken.applied.changes).toEqual([]);
+    expect(spoken.result.summary).toContain("Draft not applied");
+  },
+  30000,
+);
 
 it.skipIf(!localChromium())(
   "repairs a new regression once, with original context and revisions, and measures the result",

@@ -1,0 +1,95 @@
+.inspect-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 18;
+  display: flex;
+  flex-direction: column;
+  padding: calc(var(--notch-h) + 10px) 12px 14px;
+  background: var(--canvas);
+}
+.stage:has(.inspect-stage) .selection-bar {
+  display: none;
+}
+.stage:has(.inspect-stage) .canvas,
+.editor:has(.inspect-stage) .zoom {
+  visibility: hidden;
+}
+.inspect-caption,
+.inspect-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.inspect-caption {
+  padding: 0 2px 8px;
+  min-height: 36px;
+}
+.inspect-caption strong,
+.inspect-actions strong {
+  margin-right: auto;
+}
+.inspect-caption span {
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.inspect-viewport {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.inspect-viewport > div {
+  margin: auto;
+  overflow: hidden;
+  background: white;
+}
+.inspect-viewport iframe {
+  display: block;
+  transform-origin: top left;
+  border: 0;
+}
+.inspect-fields {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 10px;
+  font-size: 12px;
+}
+.inspect-fields label {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.inspect-fields label:has(span, [data-slot="native-select-wrapper"]) {
+  grid-template-columns: 58px 70px minmax(0, 1fr);
+}
+.inspect-fields [data-slot="native-select-wrapper"],
+.inspect-fields input {
+  min-width: 0;
+  width: 100%;
+  height: 28px;
+  font-size: 12px;
+}
+.inspect-fields input[type="color"] {
+  cursor: pointer;
+  padding: 0;
+}
+.inspect-fields p {
+  color: var(--muted-foreground);
+}
+.chat-box:has(.inspect-fields) {
+  max-height: calc(100% - 105px);
+}
+@media (max-width: 700px) {
+  .inspect-stage {
+    bottom: calc(var(--comments-panel-height, 0px) + var(--notch-h) + 8px + var(--keyboard));
+    padding: calc(var(--notch-h) + 4px) 6px 6px;
+  }
+  .chat-panel:has(.inspect-fields) .comment-thread-toolbar {
+    display: none;
+  }
+  .chat-box:has(.inspect-fields) {
+    max-height: calc(100% - 52px);
+  }
+}

@@ -6,6 +6,7 @@ import { chatRequest, localRequest } from "../../shared/chat-schema";
 import type { z } from "zod";
 import { mobbin } from "./mobbin";
 import { voiceRelay } from "./voice";
+import { elementAnswer } from "./element";
 import { askAgent } from "./acp";
 import { designPrompt, readEdits } from "./edits";
 
@@ -87,7 +88,13 @@ async function handle(
       return;
     }
 
-    const { fileId, targets, referenceIds, ...turn } = readChat(req, json);
+    const { fileId, targets, referenceIds, element, ...turn } = readChat(req, json);
+
+    if (element && !localFilePage(req.headers.origin!, req.headers.referer, fileId)) {
+      res.writeHead(403).end(JSON.stringify({ error: "Inspect requires the local file editor." }));
+
+      return;
+    }
     const url = `http://127.0.0.1:${req.socket.localPort}/api/files/${fileId}/local-agent`;
 
     if (running.has(turn.threadId))
@@ -98,20 +105,25 @@ async function handle(
     running.add(turn.threadId);
 
     try {
-      const { renderComponents, ...context } = await worker<CheckContext>(
+      const { renderComponents, references, ...context } = await worker<CheckContext>(
         url,
         { action: "read", ...turn, targets, referenceIds },
         signal,
       );
-      const { text, imagesSkipped } = await askAgent(
-        turn.provider,
-        designPrompt(context),
-        signal,
-        context.references,
-      );
-      const edits = readEdits(context, text);
+      let imagesSkipped = false;
+      const ask = async (prompt: string) => {
+        const response = await askAgent(turn.provider, prompt, signal, references);
+
+        imagesSkipped = response.imagesSkipped;
+
+        return response.text;
+      };
+      const text = element ? null : await ask(designPrompt(context));
+      const edits = element
+        ? await elementAnswer(context, element, ask)
+        : readEdits(context, text!);
       const { answer, screenshot, draft } = await checkEdits(
-        { ...context, renderComponents },
+        { ...context, renderComponents, references },
         edits,
         text,
         turn.provider,
@@ -121,7 +133,14 @@ async function handle(
       signal.throwIfAborted();
       const result = await worker<{ created: string[] }>(
         url,
-        { action: "apply", ...turn, targets, ...answer, contextRevision: context.contextRevision },
+        {
+          action: "apply",
+          ...turn,
+          targets,
+          ...answer,
+          visual: !!element?.patch,
+          contextRevision: context.contextRevision,
+        },
         signal,
       );
 

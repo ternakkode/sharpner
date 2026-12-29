@@ -247,7 +247,18 @@ The Worker route `/api/files/:id/local-agent` runs behind both guards, requires
 the numeric loopback host and a local agent header, and refuses Origin and
 Sec-Fetch-Site headers. Local processes on the machine are trusted.
 
-Each turn starts a fresh ACP session in a temporary directory with an empty
+Inspect opens a separate, scripts-only sandbox for one selected frame. Only
+the inspection bridge, Tailwind and component renderer receive a script nonce.
+The projection marks authored elements by source offset. The parent checks
+the sending window, channel and offset. A pick adds an element target to Chat.
+The local agent requires the file editor referrer and maps that target again
+against the revision it reads from the Worker. It accepts plain text, text
+colour and padding from either the visual controls or a structured ACP reply.
+A simple slot or text prop can change on an instance. Shared definitions and
+generated interiors stay read-only. Apply uses the local agent directly and
+saves the same restorable Chat version as a provider edit.
+
+Each provider turn starts a fresh ACP session in a temporary directory with an empty
 server list. The bridge reads Codex's configured server list to disable those
 entries for this turn. It requests read-only Codex and disables shell tools.
 Claude Code receives an empty tool list and strict server configuration.

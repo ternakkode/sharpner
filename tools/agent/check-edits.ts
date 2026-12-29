@@ -29,7 +29,7 @@ type Report = {
 export async function checkEdits(
   input: CheckContext,
   answer: Answer,
-  previousReply: string,
+  previousReply: string | null,
   provider: Provider,
   signal: AbortSignal,
 ): Promise<Checked> {
@@ -38,13 +38,14 @@ export async function checkEdits(
 
   if (!count) return { answer };
 
-  if (count > 6 || !input.renderComponents)
+  const { renderComponents, ...context } = input;
+
+  if (!renderComponents || count > 6)
     return hold(
       answer,
       "Visual checks unavailable. Try fewer designs or a smaller component library.",
     );
 
-  const { renderComponents, ...context } = input;
   const design = { tokens: context.design.tokens, components: renderComponents };
   const initial = await check(context, design, answer, signal);
 
@@ -53,6 +54,9 @@ export async function checkEdits(
   if (initial.unavailable) return hold(answer, describe(initial), initial.screenshot);
 
   if (!initial.problems.length) return accept(answer, initial);
+
+  // A frame-wide repair would exceed the inspected element's edit scope.
+  if (previousReply === null) return hold(answer, describe(initial), initial.screenshot);
 
   const prompt = `${designPrompt(context)}
 
@@ -97,7 +101,7 @@ ${JSON.stringify({ previousReply, diagnostics: initial.problems.slice(0, 20) })}
       final.screenshot,
     );
 
-  if (initial.text.some((text, i) => text && !final.text[i]?.includes(text)))
+  if (lostText(initial, final))
     return hold(
       answer,
       `Repair removed or changed visible text. ${describe(initial)}`,
@@ -109,6 +113,10 @@ ${JSON.stringify({ previousReply, diagnostics: initial.problems.slice(0, 20) })}
     final,
     `Repaired and rechecked. The first draft had these issues. ${describe(initial)}`,
   );
+}
+
+function lostText(initial: Report, final: Report) {
+  return initial.text.some((text, i) => text && !final.text[i]?.includes(text));
 }
 
 function sameTargets(first: Answer, second: Answer, problems: Diagnostic[]): boolean {

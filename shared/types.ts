@@ -192,7 +192,8 @@ ${forceStates ? `if(this.dataset.spState)SP_STATE(this,this.dataset.spState.spli
 }
 
 /** Wraps HTML into the document rendered inside a live iframe, in thumbnails, and in screenshots. */
-export function frameDocument(html: string, opts: { base?: string; measure?: boolean; pace?: boolean; design?: DesignSystem; compiledTailwind?: boolean; tailwindCss?: string; fontCss?: string } = {}): string {
+export function frameDocument(html: string, opts: { base?: string; measure?: boolean; pace?: boolean; design?: DesignSystem; compiledTailwind?: boolean; tailwindCss?: string; fontCss?: string; inspectNonce?: string } = {}): string {
+  const nonce = opts.inspectNonce ? ` nonce="${opts.inspectNonce}"` : "";
   // Remote @imports (web fonts) become <link>s; the rest is Tailwind CSS that defines the token utilities.
   const imports: string[] = [];
   const css = (opts.design?.tokens ?? "").replace(/@import\s+(?:url\()?\s*["']?(https?:[^"')\s]+)["']?\s*\)?[^;]*;/g, (_, href: string) => {
@@ -210,7 +211,7 @@ export function frameDocument(html: string, opts: { base?: string; measure?: boo
     `<meta charset="utf-8"><meta name="viewport" content="width=device-width">` +
     // Live previews only: bounds authored animation frames before any authored script can request one.
     (opts.pace ? previewPacingScript() : "") +
-    (opts.compiledTailwind ? `<style data-sharpner-css>${(opts.tailwindCss ?? "").replace(/<\//g, "<\\/")}</style>` : `<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.3"></script>`) +
+    (opts.compiledTailwind ? `<style data-sharpner-css>${(opts.tailwindCss ?? "").replace(/<\//g, "<\\/")}</style>` : `<script${nonce} src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.3"></script>`) +
     `<style>html,body{margin:0}body{-webkit-font-smoothing:antialiased}</style>` +
     // Prepared @font-face rules (thumbnails) replace the web-font links they were fetched from.
     (opts.fontCss ? `<style data-sharpner-fonts>${opts.fontCss.replace(/<\//g, "<\\/")}</style>` : "") +
@@ -219,7 +220,7 @@ export function frameDocument(html: string, opts: { base?: string; measure?: boo
   const probe = opts.measure
     ? `<script>(()=>{let h=0;const post=()=>{const n=Math.ceil(document.body.getBoundingClientRect().height);if(n!==h){h=n;parent.postMessage({sharpnerHeight:n},"*")}};new ResizeObserver(post).observe(document.body);addEventListener("load",post)})()</script>`
     : "";
-  const tail = (opts.design?.components.length ? `<script>${componentProgram(opts.design.components, forceStates)}</script>` : "") + probe;
+  const tail = (opts.design?.components.length ? `<script${nonce}>${componentProgram(opts.design.components, forceStates)}</script>` : "") + probe;
   if (/^\s*(<!doctype|<html)/i.test(html)) {
     // Live previews are srcdoc documents, which never use quirks mode. Without a doctype the thumbnail
     // renderer would: <body> stretches to the viewport and auto-height nodes measure as tall as the page.

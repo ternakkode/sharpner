@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { chatRequest } from "../shared/chat-schema";
+import { chatSelection } from "../shared/chat-schema";
 import { MAX_COMMENT_BODY } from "../shared/comments";
 import { densities, layouts, loadingStates, type MemoryPreview } from "../shared/memory";
 import { fileFor, room } from "./data";
@@ -40,7 +40,7 @@ const change = z.discriminatedUnion("action", [
   z.object({ action: z.literal("forget"), version, revision, id: z.uuid() }).strict(),
 ]);
 
-const preview = chatRequest.pick({ pageId: true, targets: true }).extend({
+const preview = chatSelection.extend({
   message: z.string().max(MAX_COMMENT_BODY),
 });
 

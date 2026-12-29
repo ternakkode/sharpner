@@ -1,23 +1,34 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "./toast";
 import { providers, hasSource, maxTargets, type Provider, type Target } from "../shared/agent";
+import type { ElementTarget } from "../shared/chat-schema";
 import { childrenOf } from "../shared/layout";
 import type { CanvasNode, CommentAnchor, Page } from "../shared/types";
 import { api } from "./api";
 import type { Room } from "./room";
 
+export type Inspection = { session: CanvasNode; stage: HTMLElement; close: () => void };
+export type Picked = { session: CanvasNode; rev: number; target: ElementTarget; label: string };
 export type ChatContext = {
+  inspect?: Inspection;
   fileId: string;
   page: Page;
   selection: CanvasNode[];
   focus: (ids: string[]) => void;
 };
 
-type Scope = { label: string; targets: Target[]; error: string | null };
-export function chatScope(room: Room, context: ChatContext, anchor?: CommentAnchor): Scope {
+type Scope = { element?: ElementTarget; label: string; targets: Target[]; error: string | null };
+export function chatScope(
+  room: Room,
+  context: ChatContext,
+  anchor?: CommentAnchor,
+  pick?: Picked,
+): Scope {
   const { page, selection } = context;
-  const pinned = anchor?.nodeId ? room.nodes.get(anchor.nodeId) : undefined;
-  const selected = pinned ? [pinned] : anchor && !anchor.unpinned ? [] : selection;
+
+  if (context.inspect) return inspectScope(room, context, context.inspect.session, pick);
+
+  const selected = anchoredSelection(room, selection, anchor);
   const targets = editableNodes(room.pageNodes(page.id), selected);
   const label =
     selected.length === 1
@@ -39,6 +50,44 @@ export function chatScope(room: Room, context: ChatContext, anchor?: CommentAnch
   };
 }
 
+function anchoredSelection(room: Room, selection: CanvasNode[], anchor?: CommentAnchor) {
+  const pinned = anchor?.nodeId ? room.nodes.get(anchor.nodeId) : undefined;
+
+  return pinned ? [pinned] : anchor && !anchor.unpinned ? [] : selection;
+}
+
+function inspectScope(
+  room: Room,
+  { selection, page }: ChatContext,
+  session: CanvasNode,
+  pick?: Picked,
+): Scope {
+  const frame = room.nodes.get(session.id);
+  const valid =
+    frame?.kind === "frame" &&
+    frame.pageId === page.id &&
+    selection.length === 1 &&
+    selection[0].id === frame.id &&
+    pick?.session === session &&
+    pick.rev === frame.rev;
+
+  return valid
+    ? {
+        label: frame.name + " · " + pick.label,
+        targets: [{ id: frame.id, rev: frame.rev }],
+        element: pick.target,
+        error: null,
+      }
+    : {
+        label: session.name,
+        targets: [],
+        error:
+          frame?.rev !== session.rev
+            ? "Frame updated. Pick an element again."
+            : "Pick an element in the frame.",
+      };
+}
+
 function editableNodes(pageNodes: CanvasNode[], selected: CanvasNode[]) {
   if (!selected.length) return pageNodes.filter((n) => hasSource(n.kind));
 
@@ -56,7 +105,7 @@ function editableNodes(pageNodes: CanvasNode[], selected: CanvasNode[]) {
 }
 
 type Attempt = { id: string; revision: number };
-type Failure = Attempt & { message: string };
+type Failure = Attempt & { message: string; element?: ElementTarget };
 
 type ChatResult = {
   created: string[];
@@ -65,10 +114,10 @@ type ChatResult = {
   screenshot?: string;
   draft?: object;
 };
-type Inspection = Attempt & Pick<ChatResult, "screenshot" | "draft">;
+type CheckResult = Attempt & Pick<ChatResult, "screenshot" | "draft">;
 
 type Chat = {
-  inspection: Inspection | null;
+  inspection: CheckResult | null;
   included: string[];
   include: (ids: string[]) => void;
   provider: Provider;
@@ -89,7 +138,7 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
   );
   const [pending, setPending] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
-  const [inspection, setInspection] = useState<Inspection | null>(null);
+  const [inspection, setInspection] = useState<CheckResult | null>(null);
   const request = useRef<AbortController | null>(null);
   const current = useRef(context);
 
@@ -120,7 +169,8 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
           revision,
           targets: scope.targets,
           provider,
-          referenceIds: included,
+          referenceIds: scope.element?.patch ? undefined : included,
+          element: scope.element,
         },
       });
 
@@ -131,7 +181,7 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
         screenshot: result.screenshot,
         draft: result.draft,
       });
-      setReferences({ draft: id, ids: [] });
+      if (!scope.element?.patch) setReferences({ draft: id, ids: [] });
 
       if (result.imagesSkipped)
         toast(`${providers[provider]} accepts text only. Screenshots were skipped.`);
@@ -149,6 +199,7 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
       setFailure({
         id,
         revision,
+        element: scope.element,
         message: signal.aborted ? "Stopped." : (e as Error).message,
       });
     } finally {
