@@ -52,6 +52,23 @@ const name = (i: number) => `00000000-0000-4000-8000-${String(i).padStart(12, "0
 const batchRequest = (names: string[]) => new Request(`https://sharpner.example/a/${file}/bundle?items=${encodeURIComponent(names.join(","))}`);
 
 describe("bounded immutable preview batches", () => {
+  it("keeps binary slices in canonical order and separate from cached JSON", async () => {
+    const { cache, ctx, bucket, jobs } = fixture();
+    const request = batchRequest([name(2), name(1)]);
+    await cache.put(new Request(`https://sharpner.example/a/${file}/t/${name(1)}`), new Response("one"));
+    await servePreviewBatch(request, file, bucket, cache, ctx);
+    await Promise.all(jobs);
+    const binary = new Request(request.url + "&version=2");
+    const result = await servePreviewBatch(binary, file, bucket, cache, ctx);
+    expect(result.headers.get("x-sharpner-preview-lengths")).toBe("3,7");
+    expect(await result.text()).toBe("onepreview");
+    expect(result.headers.get("cache-control")).toContain("immutable");
+    await Promise.all(jobs);
+    const hit = await servePreviewBatch(binary, file, bucket, cache, ctx);
+    expect(hit.headers.get("server-timing")).toContain("edge-hit");
+    expect(await hit.text()).toBe("onepreview");
+  });
+
   it("reuses an individually cached image when assembling a new batch without reading R2", async () => {
     const { cache, ctx, bucket, get } = fixture();
     const url = `/a/${file}/t/${name(1)}`;

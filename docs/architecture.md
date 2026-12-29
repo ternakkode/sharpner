@@ -21,7 +21,7 @@ Durable Object to serialize edits and fan out changes.
 | `src/Canvas.tsx` | Camera, gestures, selection, and canvas composition |
 | `src/canvas-location.ts` | URL-backed page and selection, deep-link resolution, and navigation history |
 | `src/canvas-marquee.ts` | Marquee area, the selection it covers, and when a drag commits it |
-| `src/canvas-layout.ts` | One active page's cached geometry, catalog labels, and navigation bounds |
+| `src/canvas-layout.ts` | Recent page geometry, catalog labels, and navigation bounds |
 | `src/canvas-render-plan.ts` | Viewport culling, preview layers, and live-content budgets |
 | `src/live-frame.tsx` | Sandboxed live documents and no-flicker document swaps |
 | `shared/component-scope.ts` | The components a live or playback document uses, so unrelated component edits leave it alone |
@@ -113,12 +113,48 @@ in FileRoom storage but layout ignores them. The migration that made every
 section automatic lists the formerly free sections under the `freeSections` meta
 key.
 
-Each mounted canvas keeps one world-layout snapshot. Camera movement, presence,
-source delivery, preview loading and agent effects reuse its rectangles and
-catalog labels. Node/page changes and measured heights
-invalidate it. Changing pages replaces the snapshot instead of retaining a
-geometry cache for every visited page. Painting remains Canvas 2D with DOM/live
-HTML promotion at close zoom.
+The canvas keeps layouts for the active page and two recently visited pages. It caches
+rectangles and catalog labels by page snapshot, separately for views with and
+without components. Edits and live heights replace the affected page snapshot.
+Moving a node invalidates both pages. The room keeps page membership in file
+order, so rebuilding either snapshot only visits nodes on that page. A reconnect
+replaces all page snapshots. Preview and source revisions leave the page list's
+search index intact unless the page metadata, design counts or sections change.
+Pages with at least 128 nodes can query a spatial index for viewport rendering,
+hit testing and marquee selection in layout order. A full-page view skips the
+tree. Partial views partition packed node positions in place. The render plan
+keeps only the highest-ranked candidates up to each live and image budget.
+
+An updated preview with unchanged layout inputs reuses the rectangles,
+catalog labels and spatial index. A live height change keeps the column
+boundaries chosen from stored heights. Changing those stored inputs triggers
+a new search. Trial columns compute sizes and only the winning arrangement
+allocates final offsets.
+
+The canvas groups camera input and live height reports by animation frame.
+During a pan or pinch, the grid, raster and live layers move together inside a
+small painted margin. The canvas repaints at the boundary, at a zoom limit,
+when the scale changes by more than 12% from the last paint, and when motion
+stops. Hit testing and the zoom readout follow the latest camera sample.
+Page switches within a file reuse recently decoded previews under the same
+entry and pixel limits. Each new canvas replaces the draw callback and the
+viewport's pending requests. Closing the editor releases both caches.
+Peer cursors and live sources notify their own subscribers. Decoded previews
+and agent effects can repaint the Canvas 2D layer without rendering the editor.
+Between image loads and viewport changes, agent animations repaint only the
+rectangle enclosing the active effects. On a settled canvas, ongoing traces
+can run on a separate transparent surface of up to one megapixel. Canvas 2D
+starts immediately. For at least eight simultaneous raster traces, a stable
+view can load `src/gpu-traces.ts` and draw the highlights in a single WebGPU
+call. The device receives rectangles and animation timing. Preview images
+remain on the main surface. Missing hardware, initialization errors or device
+loss use Canvas 2D. Moving the camera or leaving the page releases the overlay.
+Hidden tabs pause paced previews and cancel pending raster requests.
+
+The pages panel indexes section counts by page snapshot and sorts children
+when a section opens. Closed sections allocate no child rows. Page search
+indexes normalized names and descriptions on the first query. Live height
+reports leave the search index intact.
 
 Navigation caches the page's world bounds separately from comment state and
 viewport size. Comment summaries, resolution, deletion and HTTP write completion
@@ -133,6 +169,11 @@ Only visible nodes, plus a margin, are considered. Rendering switches with on-sc
 | Up to about 280 device px, including tiny nodes | Lazy 256px WebP thumbnail on the canvas |
 | Larger | DOM node with a 1280px thumbnail |
 | At least 360 CSS px, among the six largest, camera at rest | Live sandboxed iframe with source fetched on demand |
+
+A design with a current preview keeps that image while less than one eighth of its
+area is visible. The calculation caps each dimension at the viewport size so a
+zoomed-in detail can still render live. Interaction playback always stays mounted.
+Opening a link to a selection can start live rendering as soon as the fitted camera is ready.
 
 Components can become live from 220 CSS px wide; screen previews use the thresholds above. Without thumbnails, up to twelve nodes can become live from 140 CSS px wide. The low-resolution cache admits a stable viewport working set, capped at 600 images, 16 million decoded pixels, and sixteen concurrent loads. Dense views beyond that budget use boxes until navigation makes room; they do not continuously evict and reload each other. Original image uploads are promoted only for up to eight large, actually visible images.
 
@@ -183,15 +224,62 @@ its lifecycle; input and transient heights stay local. Shared-link viewers can
 play designs without editing them. See [interaction playback](interaction-playback.md)
 for lifecycle, resource policy and isolation limits.
 
-Visible frames, components, and token sheets can sharpen on the canvas before reaching the DOM threshold. Once the initial small-preview pass is complete and the camera stops, nodes at least 64 device pixels wide can load their sharper preview through a separate queue capped at 32 entries, 32 million decoded pixels, and two concurrent image loads. A separate transport uses one stable high-preview batch at a time while retaining the two-image decode limit. Admission estimates match the renderer's maximum width of 1280px without assuming smaller frames are enlarged. This keeps the working set stable instead of replacing batches as actual image sizes arrive. The small preview stays visible until the sharper one is ready. Data Saver and limited connection hints disable this optional work; browsers without those hints use the bounded queue. These upgrades fetch neither live sources nor original image uploads, and cached sharp previews remain visible during navigation.
+After the small previews arrive and the camera settles, visible designs at
+least 64 device pixels wide can request sharper previews. The raster layer
+hands off to DOM images above 280 device pixels. It asks for bitmaps at most
+384 pixels wide from the larger preview and keeps the small one until the
+upgrade arrives. The sharper queue allows 32 entries, 12 Mi decoded pixels,
+two simultaneous decodes and one batch request. Data Saver and limited
+connection hints disable optional upgrades. Neither queue fetches live HTML
+or original uploads.
 
-Initial sync sends geometry, with HTML fetched only for live nodes and the file's design-system definitions. The reusable screen-source cache is limited to 128 entries / 8 MiB of UTF-16 text; the current live working set and required design definitions remain pinned. Matching source revisions survive reconnects. Source requests have backpressure, and responses stream in byte-bounded batches. The workspace bootstrap returns the member, the workspace and its file summaries together, avoiding a second authenticated request before showing file cards; later file changes refresh through the workspace detail route. The editor loads in a separate chunk. On direct file and shared links, the initial HTML preloads the emitted editor chunk and its static imports; the workspace route skips those downloads. Editor mounting uses an explicit loading state, avoiding a Suspense fallback delay before file metadata and the socket can start even when editor modules are cached. Agent setup and imperative dialogs download on their first action; the dialog interface captures the initiating control before loading, safely cancels failed downloads or disconnected controls, and preserves focus restoration. Direct file loads start metadata and the socket concurrently, and skip the workspace bootstrap request.
+Preview batches carry up to 16 WebP images and 1 MiB of data. Version 2
+concatenates images in sorted name order. The `x-sharpner-preview-lengths`
+header gives each image's length in bytes, with zero for a missing image.
+Only complete batches receive immutable caching. The browser can read the
+older JSON format and falls back to individual image URLs on failure.
+Each loader keeps at most 8 MiB of compressed batches waiting for decode,
+accounting for the full backing data of each retained slice. Cancelled decodes
+occupy their slots until they complete. With an unchanged viewport, newly
+decoded previews repaint only the rectangle containing their tiles. A camera
+move or a change to the admitted previews repaints the scene.
+
+Initial sync sends geometry, page metadata and any linked library. The room
+requests token sheets and the sources of live designs, using the same scope
+walk as rendering to find local component dependencies. Local names shadow
+library definitions before their sources arrive. Each response can reveal
+nested dependencies. Dynamic tag construction falls back to the full design.
+The previous live frame stays in place until the replacement has the required
+definitions. Offscreen screens and components share the reusable source cache
+of 128 entries and 8 MiB of UTF-16 text. Active sources and required definitions
+stay pinned. Matching revisions survive reconnects. Requests allow up to eight
+ids per message and sixteen outstanding ids. Responses stream in byte-bounded
+batches.
+
+The workspace loads its Home module alongside the bootstrap request for the
+member, workspace and file summaries. Later file changes refresh through the
+workspace detail route. File search uses indexed names and defers filtering
+while the user types. Only the first cover loads eagerly. On eligible
+connections, hovering over a file link or focusing a cover warms the editor
+code without opening a room.
+
+Direct file and shared links preload the editor and its static imports during
+HTML parsing. On member file links, `src/file-opening.ts` starts the metadata
+request and socket together while the editor loads. A single linked screen
+can fetch its current small preview as soon as the room snapshot arrives.
+The editor waits for both metadata and the open room. Unclaimed connections
+expire on navigation away or after 15 seconds. Shared links resolve the share
+token before opening a room. Both routes skip the workspace bootstrap.
+
+Agent setup and imperative dialogs download on their first action. The dialog
+interface captures the initiating control before loading, safely cancels failed
+downloads or disconnected controls, and preserves focus restoration.
 
 Hashed build assets under `/assets/` have immutable browser caching, so cached refreshes do not revalidate each JavaScript, CSS, and font file. HTML and API responses retain their separate cache policies. The direct-file preload script runs before the built stylesheet, avoiding a stylesheet wait before editor downloads. Ready canvas content appears immediately, without a blur-and-fade entrance.
 
 On Cloudflare, Worker fetch handlers use Smart Placement to reduce waits on upstream services. Static build assets still serve at the edge. Placement needs traffic to learn suitable locations; inspect `cf-placement` and measure socket readiness and preview loading after deployment. Asset routes use the location's Cache API, so a placement change can initially miss previews cached elsewhere.
 
-The file's Durable Object renders the first edit after a quiet spell at once and debounces later edits in a burst for 1.2 seconds. A shared `ThumbnailQueue` grants one browser slot across automatic previews and explicit screenshots. Automatic work runs whether or not anyone has the file open, so a preview follows an agent's edit, including every screen and component that uses an edited component, without waiting for a viewer. It gives workspaces and files fair turns and prioritizes viewed pages. Daily browser-time budgets bound the bill: 15 minutes per file, 30 per workspace and 90 overall (restored 13 Nov 2026 after nine days without them). A browser session spans up to eight seconds of queue work with four tabs, re-querying between batches of 96. Each tab renders a sprite of up to 24 nodes from one page, one iframe per node, captured once; a node that cannot share a sprite renders alone. A design-system edit does not end the session: revision checks drop the renders it superseded. Idle browser time is billed, so a healthy turn leaves its browser running only when another turn is due at once (its file has previews left, or another file is waiting); the next turn reconnects within 3 seconds or the queue closes the browser. Any other turn closes its browser. Failed pairs retry up to three times. Superseded objects are deleted while one selected fallback remains visible. See [thumbnail rendering](thumbnail-rendering.md) for policy, measurements, costs and alternatives. Thumbnails use immutable R2 URLs. Small viewport previews are fetched in groups of up to sixteen immutable thumbnail names, with four batches in flight. A preview keeps its group while it stays admitted, so a pan requests only the previews it newly admits; newly admitted names are sorted before grouping, so the opening view's keys stay stable. Each response reads at most eight R2 objects concurrently and includes at most 1 MiB of image bytes; missing, over-budget or undecodable images fall back to their individual URLs. Batch previews decode to bitmaps before their first paint, and the cache closes a bitmap as soon as it evicts it. Groups and prefetched encoded data are bounded by the canvas's admitted viewport working set and released on navigation or disposal. Larger previews use a separate single-batch loader with the existing 32-million-pixel budget and two-image decode limit. Original uploads keep native image loading and HTTP caching.
+The file's Durable Object renders the first edit after a quiet spell at once and debounces later edits in a burst for 1.2 seconds. A shared `ThumbnailQueue` grants one browser slot across automatic previews and explicit screenshots. Automatic work runs whether or not anyone has the file open, so a preview follows an agent's edit, including every screen and component that uses an edited component, without waiting for a viewer. It gives workspaces and files fair turns and prioritizes viewed pages. Daily browser-time budgets bound the bill: 15 minutes per file, 30 per workspace and 90 overall (restored 13 Nov 2026 after nine days without them). A browser session spans up to eight seconds of queue work with four tabs, re-querying between batches of 96. Each tab renders a sprite of up to 24 nodes from one page, one iframe per node, captured once; a node that cannot share a sprite renders alone. A design-system edit does not end the session: revision checks drop the renders it superseded. Idle browser time is billed, so a healthy turn leaves its browser running only when another turn is due at once (its file has previews left, or another file is waiting); the next turn reconnects within 3 seconds or the queue closes the browser. Any other turn closes its browser. Failed pairs retry up to three times. Superseded objects are deleted while one selected fallback remains visible. See [thumbnail rendering](thumbnail-rendering.md) for policy, measurements, costs and alternatives. Thumbnails use immutable R2 URLs. Small viewport previews are fetched in groups of up to sixteen immutable thumbnail names, with four batches in flight. A preview keeps its group while it stays admitted, so a pan requests only the previews it newly admits; newly admitted names are sorted before grouping, so the opening view's keys stay stable. Each response reads at most eight R2 objects concurrently and includes at most 1 MiB of image bytes; missing, over-budget or undecodable images fall back to their individual URLs. Batch previews decode to bitmaps before their first paint, and the cache closes a bitmap as soon as it evicts it. Groups and prefetched encoded data are bounded by the canvas's admitted viewport working set and released on navigation or disposal. Larger previews use a separate single-batch loader with a 12 Mi decoded-pixel budget and two-image decode limit. Original uploads keep native image loading and HTTP caching.
 
 The asset routes cache successful immutable images and complete preview batches at the edge and preserve their sandbox headers. New batches reuse cached individual images before reading R2; successful R2 reads populate both caches. Individual asset queries normalize to the R2 path; versioned batch keys sort and deduplicate the exact revisioned names. Partial or missing previews are not cached. Agent-created images without a supplied preview enter the rendering queue, producing a preview up to 400px wide / 1600px tall while retaining the original for close viewing. Browser uploads can supply their own preview. Without Browser Rendering, unpreviewed images use boxes at low zoom and the original at close zoom.
 
@@ -452,7 +540,11 @@ stays until someone approves it again or withdraws it. Deleting the frame delete
 The comment panel floats over the desktop canvas. On mobile, its actual height
 reserves canvas space so focused pins use the visible preview area. Closing the
 panel or switching threads preserves unfinished text during the editor session; closing also returns
-keyboard focus to the comments control.
+keyboard focus to the comments control. Closing releases the message list.
+The panel keeps one conversation and checks its revision when reopened. Only
+the composer subscribes to draft changes. Tagging a teammate loads the member
+list on demand. The workspace and editor share the notification poll deadline.
+While the tab is hidden there is no poll timer.
 
 There is no sign-in ([decision](adr/0003-no-sign-in.md)). Every `/api` request and every MCP call acts as the built-in
 member of `worker/member.ts`, who owns the one workspace; migration `0007` seeds the same rows. The membership and

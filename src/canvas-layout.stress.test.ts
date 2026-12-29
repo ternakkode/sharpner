@@ -54,7 +54,12 @@ describe.skipIf(import.meta.env.MODE !== "stress")("canvas layout stress", () =>
       const next = layout.page("page");
       expect(next).not.toBe(first);
       expect(next.rects.size).toBe(50_000);
-      for (const node of nodes) expect(next.rects.get(node.id)).toEqual({ x: node.x, y: node.y, w: node.width, h: 600 });
+      // Later siblings cannot affect the automatic rows of this prefix.
+      const expected = layoutRects(next.frames.slice(0, (batch + 1) * 50), (node) => room.heightOf(node));
+      for (const node of nodes) {
+        expect(next.rects.get(node.id)).toEqual(expected.get(node.id));
+        expect(next.rects.get(node.id)?.w).toBe(node.width);
+      }
       expect(layout.page("page")).toBe(next);
     }
   }, 30_000);
@@ -117,7 +122,7 @@ describe.skipIf(import.meta.env.MODE !== "stress")("canvas layout stress", () =>
     expect(layout.page("page")).toBe(geometry);
   }, 30_000);
 
-  it("replaces geometry across 600 page visits and 20 reconnect snapshots", () => {
+  it("bounds cached geometry across 600 page visits and 20 reconnect snapshots", () => {
     const nodes = Array.from({ length: 20_000 }, (_, i) => frame(`screen-${i}`, { pageId: `page-${i % 200}`, x: i }));
     initialize(nodes);
     const layout = new CanvasLayout(room);
@@ -127,13 +132,16 @@ describe.skipIf(import.meta.env.MODE !== "stress")("canvas layout stress", () =>
       expect(snapshot.frames.every((node) => node.pageId === page)).toBe(true);
       expect(layout.page(page)).toBe(snapshot);
       layout.page(`page-${(i + 1) % 200}`);
+      layout.page(`page-${(i + 2) % 200}`);
+      expect(layout.page(page)).toBe(snapshot);
+      for (let offset = 1; offset <= 3; offset++) layout.page(`page-${(i + offset) % 200}`);
       expect(layout.page(page)).not.toBe(snapshot);
     }
     for (let i = 0; i < 20; i++) {
       initialize([frame(`replacement-${i}`, { x: i * -1000, height: null, measuredHeight: i + 100 })]);
       const snapshot = layout.page("page");
       expect([...snapshot.rects.keys()]).toEqual([`replacement-${i}`]);
-      expect(snapshot.bounds).toEqual({ x: i === 0 ? 0 : i * -1000, y: 0, w: 400, h: i + 100 });
+      expect(snapshot.bounds).toEqual({ x: 0, y: 0, w: 400, h: i + 100 });
     }
   }, 30_000);
 });

@@ -43,7 +43,8 @@ function fixture(...sockets: ReturnType<typeof socket>[]) {
     ctx: { getWebSockets: () => sockets, acceptWebSocket },
     env: { DB: { prepare: () => ({ bind: () => ({ first: lookup }) }) } },
     viewerAccess: new ViewerAccess(),
-    apply, node,
+    apply,
+    sql: { exec: (_query: string, id: string) => ({ toArray: () => [node(id)] }) },
     libraryInfo: vi.fn(async () => null),
     pages: () => [], nodes: () => [], comments: () => [], approvals: () => [], meta: () => null, setMeta: vi.fn(),
   });

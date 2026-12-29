@@ -326,7 +326,7 @@ body:has(.home) { background: var(--shell); }
 .file-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 36px 28px; }
 .file-card { display: flex; flex-direction: column; min-width: 0; }
 .file-cover, .home-empty { background: radial-gradient(circle, var(--dot) 1px, transparent 1.3px) 0 0 / 16px 16px, var(--well); }
-.file-cover { position: relative; display: grid; place-items: center; aspect-ratio: 16 / 10; overflow: hidden; border-radius: 14px; outline: none; transition: box-shadow 0.16s var(--ease); }
+.file-cover { position: relative; display: grid; place-items: center; aspect-ratio: 16 / 10; content-visibility: auto; overflow: hidden; border-radius: 14px; outline: none; transition: box-shadow 0.16s var(--ease); }
 a.file-cover:hover { box-shadow: var(--well-shadow), 0 0 0 1px var(--input); }
 a.file-cover:focus-visible { box-shadow: var(--well-shadow), 0 0 0 2px var(--ring); }
 .file-cover img { width: 100%; height: 100%; padding: 4%; object-fit: contain; }
@@ -583,6 +583,12 @@ body:has(.editor) { --toast-offset: 116px; }
   position: absolute; inset: 0; overflow: hidden; cursor: default; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
   overscroll-behavior: none;
   background-color: var(--canvas);
+}
+.canvas[data-moving] .canvas-scene { will-change: transform; }
+.canvas[data-moving] ~ .selection-bar { backdrop-filter: none; }
+.canvas-scene {
+  position: absolute;
+  transform-origin: 0 0;
   background-image: radial-gradient(circle, var(--dot) 1px, transparent 1.3px);
 }
 .canvas.panning, .canvas.panning * { cursor: grabbing !important; }

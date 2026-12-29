@@ -93,6 +93,20 @@ describe("design dates", () => {
 });
 
 describe("approvals", () => {
+  it("limits approvals to the page or nodes being read", async () => {
+    const { room, apply, pageId } = fixture();
+    await apply([
+      { t: "page.put", page: { id: "flows", name: "Flows", sort: 1 } },
+      { t: "node.put", id: "home", node: { pageId, kind: "frame" } },
+      { t: "node.put", id: "other", node: { pageId, kind: "frame" } },
+      { t: "node.put", id: "next", node: { pageId: "flows", kind: "frame" } },
+    ]);
+    room.approve("file", ["home", "other", "next"], true, human);
+
+    expect(room.approvals("flows")).toMatchObject([{ nodeId: "next" }]);
+    expect(room.nodeLayout(["home", "missing", "home"]).approvals).toMatchObject([{ nodeId: "home" }]);
+  });
+
   it("records who approved a frame and when, survives hibernation, and broadcasts to members", async () => {
     const { room, wake, apply, pageId, broadcasts } = fixture();
     at(1_000);

@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { layoutHeight, layoutRects, SECTION_GAP, SECTION_PAD } from "../shared/layout";
+import { AUTO_GAP, layoutHeight, layoutRects, SECTION_GAP, SECTION_PAD } from "../shared/layout";
 import { DESCRIPTION_MAX, type NodeInput, type Page } from "../shared/types";
 
 vi.mock("cloudflare:workers", () => ({
@@ -78,8 +78,9 @@ describe("persisted automatic layout", () => {
     // Eight refreshes: the old card presentation, dark specimens, standards-mode measurement, compact specimens twice,
     // the owner's clear, full-width previews, then the system font stand-in.
     expect(room.node("component")!.rev).toBe(9);
-    expect(db.prepare("SELECT v FROM meta WHERE k = 'schema'").get()).toEqual({ v: "33" });
+    expect(db.prepare("SELECT v FROM meta WHERE k = 'schema'").get()).toEqual({ v: "34" });
     expect(room.listVersions()).toEqual([]);
+    expect(room.frameStates("legacy-screen")).toEqual([]);
   });
 
   it("refreshes cached token previews once for named themes without rerendering screens or components", () => {
@@ -155,6 +156,23 @@ describe("persisted automatic layout", () => {
 });
 
 describe("page and section descriptions", () => {
+  it("preserves page and node order and includes empty pages in the outline", () => {
+    const { room, put, putPage, pageId } = fixture();
+    putPage({ id: "empty", name: "Empty", sort: 1 });
+    putPage({ id: "flows", name: "Flows", sort: 2 });
+    put("last", { pageId: "flows", order: 20 });
+    put("home", { order: 10 });
+    put("first", { pageId: "flows", order: 0 });
+
+    expect(room.outline()).toMatchObject([
+      { id: pageId, nodes: [{ id: "home" }] },
+      { id: "empty", nodes: [] },
+      { id: "flows", nodes: [{ id: "first" }, { id: "last" }] },
+    ]);
+    expect(room.outline("flows")).toMatchObject([{ id: "flows", nodes: [{ id: "first" }, { id: "last" }] }]);
+    expect(room.outline("missing")).toEqual([]);
+  });
+
   it("stores a page description, keeps it through a rename without one, and clears it when emptied", () => {
     const { room, putPage } = fixture();
     putPage({ id: "ds", name: "Design System", sort: 1, description: "  Tokens and component catalogs.  " });
@@ -205,6 +223,25 @@ describe("page and section descriptions", () => {
     const { room } = fixture(true);
     expect(room.pages()).toEqual([{ id: "legacy-page", name: "Legacy", sort: 0, description: "" }]);
     expect(room.node("legacy-section")).not.toHaveProperty("description");
+  });
+});
+
+describe("node bounds", () => {
+  it("returns only requested bounds, placed relative to their siblings on each page", () => {
+    const { room, put, putPage } = fixture();
+    putPage({ id: "flows", name: "Flows", sort: 1 });
+    putPage({ id: "other", name: "Other", sort: 2 });
+    put("home", { width: 390, height: 600 });
+    put("flow", { pageId: "flows", kind: "section" });
+    put("intro", { pageId: "flows", parentId: "flow", width: 500, height: 600 });
+    put("next", { pageId: "flows", parentId: "flow", width: 390, height: 600 });
+    put("other-screen", { pageId: "other" });
+
+    const { rects } = room.nodeLayout(["next", "missing", "home", "next"]);
+    expect(rects).toEqual(new Map([
+      ["home", { x: 0, y: 0, w: 390, h: 600 }],
+      ["next", { x: SECTION_PAD + 500 + AUTO_GAP, y: SECTION_PAD, w: 390, h: 600 }],
+    ]));
   });
 });
 

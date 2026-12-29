@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { layoutHeight, layoutRects } from "../shared/layout";
 import type { Actor, CanvasNode } from "../shared/types";
 
 const mocks = vi.hoisted(() => ({ fileFor: vi.fn(), approve: vi.fn(), approvals: vi.fn(), node: vi.fn(), apply: vi.fn(), order: [] as string[] }));
@@ -6,6 +7,9 @@ vi.mock("./member", () => ({ MEMBER: { id: "alice", login: "alice", name: "Alice
 vi.mock("./data", async (original) => ({ ...await original<typeof import("./data")>(), fileFor: mocks.fileFor,
   room: () => ({ approve: mocks.approve, approvals: mocks.approvals, node: mocks.node, apply: mocks.apply, agentActivity: async () => {},
     nodes: async () => [frame, component], outline: async () => [{ id: "page", name: "Screens", sort: 0, nodes: [frame] }],
+    nodeLayout: async () => ({
+      rects: layoutRects([frame, component], layoutHeight), approvals: await mocks.approvals(),
+    }),
     cover: async () => ({ nodeId: null, url: null }) }),
 }));
 import { mcp } from "./mcp";

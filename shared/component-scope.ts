@@ -24,10 +24,8 @@ const PLAIN_TAG = /^x-[a-z0-9-]*$/;
  * at some "x-" and lies within the run of tag characters after it, so the distinct runs answer every tag at once.
  * A run is cut at the longest tag's length, so text like "x-x-x-…" stays linear.
  */
-function mentions(text: string, longest: number) {
-  const lower = text.toLowerCase();
+function mentions(lower: string, run: RegExp) {
   const runs = new Set<string>();
-  const run = new RegExp(`[a-z0-9-]{0,${longest}}`, "y");
   for (let at = lower.indexOf("x-"); at >= 0; at = lower.indexOf("x-", at + 1)) {
     run.lastIndex = at;
     runs.add(run.exec(lower)![0]);
@@ -40,24 +38,53 @@ function mentions(text: string, longest: number) {
   };
 }
 
-function scope(html: string, design: DesignSystem): DesignSystem {
-  const { components } = design;
-  const used = components.map(() => false);
-  const longest = Math.max(...components.map((c) => c.tag.length));
-  // The document, then each component it pulls in, so nested instances come along.
-  const pending = [html];
-  for (let text = pending.pop(); text !== undefined; text = pending.pop()) {
-    if (DYNAMIC_TAG.test(text)) return design;
-    const has = mentions(text, longest);
-    components.forEach((c, i) => {
-      if (!used[i] && has(c.tag)) { used[i] = true; pending.push(c.html); }
-    });
-  }
-  const kept = components.filter((_, i) => used[i]);
-  return kept.length === components.length ? design : { tokens: design.tokens, components: kept };
+type References = number[] | null;
+type DesignScopes = {
+  byHtml: Map<string, DesignSystem>;
+  chars: number;
+  run: RegExp;
+  byComponent: Map<number, References>;
+  referenceCount: number;
+};
+
+function references(text: string, design: DesignSystem, run: RegExp): References {
+  const lower = text.toLowerCase();
+  if (lower.includes("x-") && DYNAMIC_TAG.test(text)) return null;
+  const has = mentions(lower, run);
+  const found: number[] = [];
+  design.components.forEach((component, i) => { if (has(component.tag)) found.push(i); });
+  return found;
 }
 
-const scopes = new WeakMap<DesignSystem, { byHtml: Map<string, DesignSystem>; chars: number }>();
+function scope(html: string, design: DesignSystem, memo: DesignScopes): DesignSystem {
+  const pending = references(html, design, memo.run);
+  if (!pending) return design;
+  const { components } = design;
+  const used = new Set(pending);
+  // Each component's direct references are shared by all documents using this design.
+  for (let i = pending.pop(); i !== undefined; i = pending.pop()) {
+    if (used.size === components.length) return design;
+    let nested = memo.byComponent.get(i);
+    if (nested === undefined) {
+      nested = references(components[i]!.html, design, memo.run);
+      const count = 1 + (nested?.length ?? 0);
+      if (memo.referenceCount + count <= COMPONENT_REFERENCE_LIMIT) {
+        memo.byComponent.set(i, nested);
+        memo.referenceCount += count;
+      }
+    }
+    if (!nested) return design;
+    for (const index of nested) {
+      if (used.has(index)) continue;
+      used.add(index);
+      pending.push(index);
+    }
+  }
+  return { tokens: design.tokens, components: components.filter((_, i) => used.has(i)) };
+}
+
+const scopes = new WeakMap<DesignSystem, DesignScopes>();
+const COMPONENT_REFERENCE_LIMIT = 4_096;
 /** Documents remembered per design: the live budget plus playback, with room for edits in flight. */
 const SCOPES_PER_DESIGN = 32;
 /**
@@ -75,10 +102,14 @@ const SCOPE_CHARS_PER_DESIGN = 4 * 1024 * 1024;
 export function scopeDesign(html: string, design: DesignSystem): DesignSystem {
   if (!design.components.length) return design;
   let memo = scopes.get(design);
-  if (!memo) scopes.set(design, memo = { byHtml: new Map(), chars: 0 });
+  if (!memo) {
+    const longest = design.components.reduce((max, component) => Math.max(max, component.tag.length), 0);
+    memo = { byHtml: new Map(), chars: 0, run: new RegExp(`[a-z0-9-]{0,${longest}}`, "y"), byComponent: new Map(), referenceCount: 0 };
+    scopes.set(design, memo);
+  }
   let scoped = memo.byHtml.get(html);
   if (!scoped) {
-    memo.byHtml.set(html, scoped = scope(html, design));
+    memo.byHtml.set(html, scoped = scope(html, design, memo));
     memo.chars += html.length;
     // Oldest first, always keeping the newest, so a design that outlives many source edits does not hold
     // every superseded document.

@@ -11,11 +11,11 @@ const component: CanvasNode = {
   thumbLo: "/button-256.webp", thumbHi: "/button-1280.webp", rev: 1,
 };
 
-function fixture(options: ConstructorParameters<typeof ThumbnailCache>[1] = {}) {
+function fixture(options: ConstructorParameters<typeof ThumbnailCache>[1] = {}, viewportWidth = 1000) {
   vi.stubGlobal("devicePixelRatio", 2);
   const drawImage = vi.fn();
   const ctx = { setTransform: vi.fn(), clearRect: vi.fn(), fillRect: vi.fn(), strokeRect: vi.fn(), fillText: vi.fn(), drawImage,
-    beginPath: vi.fn(), roundRect: vi.fn(), fill: vi.fn(), stroke: vi.fn(),
+    save: vi.fn(), restore: vi.fn(), rect: vi.fn(), clip: vi.fn(), beginPath: vi.fn(), roundRect: vi.fn(), fill: vi.fn(), stroke: vi.fn(),
     measureText: (text: string) => ({ width: text.length * 7, fontBoundingBoxAscent: 12, fontBoundingBoxDescent: 3 }) };
   const canvas = { width: 0, height: 0, getContext: () => ctx } as unknown as HTMLCanvasElement;
   const images: { src: string; onload: (() => void) | null }[] = [];
@@ -37,7 +37,7 @@ function fixture(options: ConstructorParameters<typeof ThumbnailCache>[1] = {}) 
     },
   });
   const paint = (zoom: number, nodes = [component], upgrades = { enabled: false, settled: true }, rects = layoutRects(nodes, layoutHeight)) => {
-    const camera = { x: 0, y: 0, z: zoom }, size = { w: 1000, h: 800 };
+    const camera = { x: 0, y: 0, z: zoom }, size = { w: viewportWidth, h: 800 };
     const plan = planCanvasRendering(nodes, rects, {
       camera, size, pixelRatio: 2, ready: true, settled: true,
       previous: { liveIds: new Set(), imageIds: new Set() },
@@ -59,6 +59,29 @@ afterEach(() => vi.unstubAllGlobals());
 const placed = (nodes: CanvasNode[]) => new Map(nodes.map((n) => [n.id, { x: n.x, y: n.y, w: n.width, h: layoutHeight(n) }]));
 
 describe("raster previews while zoomed out", () => {
+  it("repaints just the changed preview on an unchanged overview", () => {
+    const f = fixture();
+    const nodes = [component, { ...component, id: "far", x: 2400, thumbLo: "/far.webp" }];
+    const camera = { x: 0, y: 0, z: 0.25 }, size = { w: 1000, h: 800 }, selected = new Set<string>();
+    const plan = planCanvasRendering(nodes, placed(nodes), {
+      camera, size, pixelRatio: 2, ready: true, settled: true,
+      previous: { liveIds: new Set(), imageIds: new Set() },
+    });
+    const canvas = { width: 0, height: 0, getContext: () => f.ctx } as unknown as HTMLCanvasElement;
+    const paint = (decoded?: Set<string>) => paintRaster(canvas, size, camera, plan.sections, plan.rasterFrames,
+      selected, new Map(), new Set(), { labels: [], tables: [], cells: new Set() },
+      { agent: new Map(), done: new Map(), appeared: new Map(), now: 0, reducedMotion: true },
+      f.cache, undefined, null, decoded);
+    paint();
+    f.finish();
+    paint();
+    expect(f.drawImage).toHaveBeenCalledTimes(2);
+    f.drawImage.mockClear();
+    paint(new Set(["/far.webp"]));
+    expect(f.drawImage).toHaveBeenCalledOnce();
+    expect(f.drawImage.mock.calls[0]![0].src).toBe("/far.webp");
+  });
+
   it("admits a stable sharper working set using the renderer's actual maximum image size", () => {
     const f = fixture();
     const nodes = Array.from({ length: 32 }, (_, i) => ({
@@ -228,7 +251,7 @@ describe("raster labels", () => {
   const labels = (f: ReturnType<typeof fixture>) => f.fillText.mock.calls.map(([text]) => text as string);
 
   it("moves nested labels inside their nodes together once the row gap can't hold them, even where the section padding still could", () => {
-    const f = fixture();
+    const f = fixture({}, 1300);
     // Ten 700px screens wrap into two rows. At 17.5% the 128px padding fits a label but the 120px row gap does not.
     const wide = Array.from({ length: 10 }, (_, i) => ({ ...screens[0]!, id: `w${i}`, name: `Wide ${i}`, order: i, width: 700, height: 600 }));
     f.paint(0.175, [flow, ...wide]);

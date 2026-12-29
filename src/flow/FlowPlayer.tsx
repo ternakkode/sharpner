@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { IconArrowLeft, IconPlayerStop, IconRotateClockwise } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
-import { scopeDesign } from "../../shared/component-scope";
+import { useFrameDocument } from "../use-frame-document";
 import type { Flow } from "../../shared/flow";
 import { INTERACTION_READY_TIMEOUT_MS } from "../../shared/interaction-document";
 import type { CanvasNode } from "../../shared/types";
@@ -91,21 +91,16 @@ function Stage({ frame, room, inputs, stop }: StageProps) {
   const { id, width } = frame;
   const height = room.heightOf(frame);
   const scale = Math.min(1, available / width);
-  const source = room.sources.get(id);
-  const html = source?.rev === frame.rev && room.designReady() ? source.source : undefined;
-  const waiting = html === undefined;
+  const document = useFrameDocument(room, "flow", id);
+  const waiting = !document;
 
   useEffect(() => {
-    room.needFlowSource(id);
     const observer = new ResizeObserver((entries) => setAvailable(entries[0]!.contentRect.width));
 
     observer.observe(box.current!);
 
-    return () => {
-      observer.disconnect();
-      room.needFlowSource(null);
-    };
-  }, [room, id]);
+    return () => observer.disconnect();
+  }, []);
   const onStop = useRef(stop);
 
   onStop.current = stop;
@@ -119,7 +114,7 @@ function Stage({ frame, room, inputs, stop }: StageProps) {
 
   return (
     <div ref={box} className="max-h-[55dvh] min-w-0 overflow-auto rounded-lg bg-canvas">
-      {html === undefined ? (
+      {!document ? (
         <p role="status" className="p-6 text-center">
           Loading frame…
         </p>
@@ -135,8 +130,8 @@ function Stage({ frame, room, inputs, stop }: StageProps) {
             <InteractionFrame
               id={id}
               title={`Interact with ${frame.name}`}
-              html={html}
-              design={scopeDesign(html, room.design())}
+              html={document.source}
+              design={document.design}
               width={width}
               height={height}
               onStop={stop}

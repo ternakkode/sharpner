@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import { IconCheck as Check, IconChevronDown as ChevronDown, IconFileText as FileText, IconLayoutGrid, IconLink as Link2, IconPencil as Pencil, IconSparkles, IconComponents, IconKeyboard, IconMessageCircle, IconPlayerPlay, IconEye, IconEyeOff, IconSearch, IconHistory } from "@tabler/icons-react";
-import { api, localChat, HttpError, type FileInfo, type User, type Workspace } from "./api";
+import { api, localChat, HttpError, type FileInfo, type User } from "./api";
+import { openFile, type FileMeta } from "./file-opening";
 import { Avatar } from "./Avatar";
 import { FlowDialog } from "./flow/FlowDialog";
 import { ImplementationNotes } from "./ImplementationNotes";
@@ -10,14 +11,14 @@ import { providers } from "../shared/agent";
 import { useChat } from "./chat";
 import { CommentsPanel } from "./Comments";
 import { ApprovalButton, DesignDates } from "./Approval";
-import type { CanvasNode, CommentAnchor, CommentDetail, CommentThread, Page } from "../shared/types";
+import type { CanvasNode, CommentAnchor, CommentDetail, CommentThread } from "../shared/types";
 import { peopleInFile } from "./presence";
 import { Canvas } from "./Canvas";
 import { canInteract } from "./canvas-render-plan";
 import { canvasLocationUrl, useCanvasLocation, type CanvasLocation } from "./canvas-location";
 import { withoutComponents } from "./canvas-layout";
 import { pageOutline, type OutlineItem } from "./page-outline";
-import { searchPages } from "./search";
+import { createPageSearch } from "./search";
 import { Room } from "./room";
 import { Link, navigate, useLocation } from "./router";
 import { NotificationBell } from "./Notifications";
@@ -37,7 +38,6 @@ import { cn } from "@/lib/utils";
 import { Kbd } from "@/components/ui/kbd";
 import { AvatarStack } from "@/components/ui/avatar-stack";
 
-type FileMeta = { user: User; file: FileInfo; workspace: Workspace; files: { id: string; name: string }[]; shareToken: string | null };
 type SharedMeta = { file: { id: string; name: string }; workspace: { name: string } };
 
 const shareUrl = (token: string, view: CanvasLocation) => `${location.origin}${canvasLocationUrl(new URL(`/s/${token}`, location.origin), view)}`;
@@ -74,12 +74,14 @@ export function Editor({ fileId }: { fileId: string }) {
 
   useEffect(() => {
     let cancelled = false;
-    const controller = new AbortController();
-    setMeta(null); setRoom(null); setError(null);
-    // The details and the live connection load side by side; the editor shows once both are here.
-    const active = new Room(fileId);
+    let session: ReturnType<typeof openFile> | undefined;
     let unsubscribe: (() => void) | undefined;
-    api<FileMeta>(`/files/${fileId}`, { signal: controller.signal }).then((data) => {
+    // A discarded Strict Mode mount must not consume and close the preloaded connection.
+    void Promise.resolve().then(async () => {
+      if (cancelled) return;
+      session = openFile(fileId);
+      const active = session.room;
+      const data = await session.meta;
       if (cancelled) return;
       const expose = () => {
         if (active.status === "gone") { unsubscribe?.(); setError("It may have been deleted."); return; }
@@ -89,12 +91,11 @@ export function Editor({ fileId }: { fileId: string }) {
       unsubscribe = active.subscribe(expose);
       expose();
     }).catch((e: Error) => {
-      active.close();
       if (cancelled || e.name === "AbortError") return;
       // The server's "not found" is terse; say what it means for the member.
       setError(e instanceof HttpError && e.status === 404 ? "It may have been deleted, or the link is incomplete." : e.message);
     });
-    return () => { cancelled = true; controller.abort(); unsubscribe?.(); active.close(); };
+    return () => { cancelled = true; unsubscribe?.(); session?.close(); };
   }, [fileId]);
 
   if (error) return <Notice title="This file couldn’t open" message={error} action={<Button asChild size="lg"><Link href="/">Back to files</Link></Button>} />;
@@ -109,10 +110,12 @@ function EditorLoading({ label }: { label: string }) {
   return <div className="editor shell"><main className="stage"><Loading label={label} canvas /></main></div>;
 }
 
+const EditorComments = memo(CommentsPanel, (previous, next) => !previous.chat && !next.chat && !previous.open && !next.open && previous.room === next.room);
+
 function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: {
   room: Room; meta: FileMeta; user: User; onChange: (f: Partial<FileInfo>) => void; onShare?: (token: string | null) => void; readOnly?: boolean;
 }) {
-  useSyncExternalStore(room.subscribe, room.getVersion);
+  useSyncExternalStore(room.subscribe, room.getEditorVersion);
   const desktop = useDesktop();
   // Phones: the collaboration notch moves to the bottom-left corner and the comments panel becomes a sheet.
   const narrow = useMediaQuery("(max-width: 700px)");
@@ -125,11 +128,13 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   const [open, setOpen] = useState<"pages" | "file" | "share" | "people" | null>(null);
   const chat = !readOnly && localChat();
   const [commentsOpen, setCommentsOpen] = useState(false);
+  const [commentsVisited, setCommentsVisited] = useState(false);
   const [commentMode, setCommentMode] = useState(false);
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
   const [draftComment, setDraftComment] = useState<CommentAnchor | null>(null);
   const [commentFocus, setCommentFocus] = useState<{ id: string; request: number } | null>(null);
-  const [dialog, setDialog] = useState<"help" | "versions" | "flow" | "notes" | null>(null);
+  const [dialog, setDialog] = useState<"versions" | "flow" | "notes" | null>(null);
+  const [helpOpen, setHelpOpen] = useState<boolean | null>(null);
   // Hide UI clears the notches, toolbars and comments column off the canvas. Starting or opening a comment brings them back.
   const [uiHidden, setUiHidden] = useState(false);
   useEffect(() => { if (commentMode || draftComment || activeCommentId) setUiHidden(false); }, [commentMode, draftComment, activeCommentId]);
@@ -195,26 +200,33 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
     if (draftComment && draftComment.pageId !== page?.id) setDraftComment(null);
   }, [page?.id]);
   const closeComments = () => { setCommentsOpen(false); commentsTrigger.current?.focus({ preventScroll: true }); };
-  const openChat = () => {
+  const openChat = useCallback(() => {
     setUiHidden(false);
     setCommentsOpen(true);
     setCommentMode(false);
     setOpen(null);
     document.querySelector<HTMLTextAreaElement>("#comments-panel textarea")?.focus({ preventScroll: true });
-  };
+  }, []);
   // Starting another pin moves an unposted draft instead of reopening it in its old spot.
   // The click moves the draft and keeps its text (see draftKey in Comments.tsx).
-  const startComment = () => {
+  const startComment = useCallback(() => {
     setActiveCommentId(null); setOpen(null);
     setCommentMode(true); setCommentsOpen(false);
-  };
-  const selectComment = (thread: CommentThread | null) => {
+  }, []);
+  const selectComment = useCallback((thread: CommentThread | null) => {
     setActiveCommentId(thread?.id ?? null); setCommentMode(false); setCommentsOpen(true);
     if (thread?.anchor.nodeId && room.nodes.get(thread.anchor.nodeId)?.kind === "component") setHideComponents(false);
     if (thread && (!chat || thread.anchor.pageId !== page?.id)) selectPage(thread.anchor.pageId);
     if (thread && !thread.anchor.unpinned) setCommentFocus((f) => ({ id: thread.id, request: (f?.request ?? 0) + 1 }));
     else setCommentFocus(null);
-  };
+  }, [room, selectPage, setHideComponents, chat, page?.id]);
+  const changeCommentMode = useCallback((on: boolean) => {
+    if (on) startComment();
+    else setCommentMode(false);
+  }, [startComment]);
+  const placeComment = useCallback((anchor: CommentAnchor) => {
+    setDraftComment(anchor); setActiveCommentId(null); setCommentMode(false); setCommentsOpen(true);
+  }, []);
 
   // A notification links to `?comment=<thread>`: open that thread once the file has loaded, then drop the parameter.
   const linkedComment = new URL(useLocation(), location.origin).searchParams.get("comment");
@@ -272,6 +284,13 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   const legacy = lastAgent === providers.claude ? "claude" : lastAgent === providers.codex ? "codex" : undefined;
   const draftKey = `new:${file.id}:${page?.id}:${conversation[0]}`;
   const agent = useChat(chatContext, activeCommentId ?? draftKey, active?.chat ?? (legacy && { provider: legacy }));
+  const commentsShown = !readOnly && commentsOpen && !commentMode && !uiHidden;
+  useEffect(() => { if (commentsShown) setCommentsVisited(true); }, [commentsShown]);
+  const openComments = useMemo(() => {
+    let count = 0;
+    if (!readOnly) for (const thread of room.comments.values()) if (thread.resolvedAt === null) count++;
+    return count;
+  }, [readOnly, room, room.commentsRevision]);
 
   if (room.status === "gone") return <Notice title="This file was deleted" message="Someone in the workspace removed it." action={<Button asChild size="lg"><Link href="/">Back to files</Link></Button>} />;
   if (room.status === "denied") return <Notice title="This link isn’t shared anymore" message="Ask someone in the workspace for a new link." action={<Button asChild size="lg"><a href="/">Open Sharpner</a></Button>} />;
@@ -285,17 +304,13 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
     } catch (error) { toast((error as Error).message, { tone: "error" }); }
   };
 
-  const people = room.status === "open" ? peopleInFile(room.peers.values(), { id: user.id, name: user.name, avatar: user.avatar_url }, page?.id ?? null) : [];
-  const openComments = [...room.comments.values()].filter((t) => t.resolvedAt === null).length;
-  const counts = new Map<string, number>();
-  for (const n of room.nodes.values()) if (n.kind !== "section") counts.set(n.pageId, (counts.get(n.pageId) ?? 0) + 1);
+  const people = !readOnly && !uiHidden && room.status === "open" ? peopleInFile(room.peers.values(), { id: user.id, name: user.name, avatar: user.avatar_url }, page?.id ?? null) : [];
+  const online = room.status === "open";
   const playable = selected.length === 1 && canInteract(selected[0]) ? selected[0]! : null;
   playableRef.current = playable?.id ?? null;
-  const online = room.status === "open";
-  const status = online ? "Live" : room.status === "connecting" ? "Connecting" : "Reconnecting";
-  const commentsShown = !readOnly && commentsOpen && !commentMode && !uiHidden;
+  const status = room.status === "open" ? "Live" : room.status === "connecting" ? "Connecting" : "Reconnecting";
   // Agents at work on this page, for the notch above the canvas. The frames themselves show the trace.
-  const working = [...room.agentActivity].flatMap(([id, activity]) => {
+  const working = uiHidden || commentMode ? [] : [...room.agentActivity].flatMap(([id, activity]) => {
     const node = room.nodes.get(id);
     return node?.pageId === page?.id && !hidden(id) ? [{ agent: activity.name, node }] : [];
   });
@@ -307,9 +322,9 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
         {page ? (
           <Canvas key={page.id} room={room} fileId={file.id} pageId={page.id} selection={liveSelection} selectionFocus={selectionFocus} onSelect={selectNodes} onMarqueeSelection={setMarqueeSelection} readOnly={readOnly} hideComponents={hidingComponents}
             inspectingId={inspectingId} interactionId={playbackValid ? interactionId : null} onInteract={setInteractionId}
-            commentMode={commentMode} chatOpen={chat && commentsShown} onChat={chat ? openChat : undefined} onCommentMode={readOnly ? undefined : (on) => on ? startComment() : setCommentMode(false)}
+            commentMode={commentMode} chatOpen={chat && commentsShown} onChat={chat ? openChat : undefined} onCommentMode={readOnly ? undefined : changeCommentMode}
             activeCommentId={activeCommentId} commentFocus={commentFocus} onOpenComment={selectComment} draftComment={commentsOpen ? draftComment : null}
-            onPlaceComment={(anchor) => { setDraftComment(anchor); setActiveCommentId(null); setCommentMode(false); setCommentsOpen(true); }} />
+            onPlaceComment={placeComment} />
         ) : (
           <Loading label={room.status === "offline" ? "Reconnecting…" : readOnly ? "Opening shared file…" : "Opening file…"} canvas />
         )}
@@ -328,7 +343,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
             </span>
           </div>
         )}
-        {!readOnly && !commentMode && !interactionId && selected.length > 0 && (
+        {!readOnly && !uiHidden && !commentMode && !interactionId && selected.length > 0 && (
           <div className="selection-bar floaty" role="toolbar" aria-label="Selection" key={selected.length > 1 ? "many" : "one"} onKeyDown={stop}>
             <span className="selection-name" title={selected.length === 1 ? selected[0]!.name : undefined}>{selected.length === 1 ? selected[0]!.name : `${selected.length} selected`}</span>
             {!chat && <span className="selection-agents">visible to agents</span>}
@@ -358,8 +373,10 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
           </div>
         )}
       </main>
-      {!readOnly && <CommentsPanel conversation={conversation} details={details} agent={agent} chat={chatContext} room={room} userId={user.id} owner={meta.workspace.role === "owner"} open={commentsShown} activeId={activeCommentId} draft={draftComment}
-        onSelect={selectComment} onNew={startComment} onClose={closeComments} onCancelDraft={() => setDraftComment(null)} />}
+      {!readOnly && (commentsShown || commentsVisited) && (
+        <EditorComments conversation={conversation} details={details} agent={agent} chat={chatContext} room={room} userId={user.id} owner={meta.workspace.role === "owner"} open={commentsShown} activeId={activeCommentId} draft={draftComment}
+          onSelect={selectComment} onNew={startComment} onClose={closeComments} onCancelDraft={() => setDraftComment(null)} />
+      )}
       {/* Keyboard interaction with the notches and their panels (portaled, but still React children) must not select, delete, or pan the canvas. */}
       {uiHidden ? <div className="editor-notch editor-navigation notch notch-tl" onKeyDown={stop}>
         <Button variant="ghost" size="lg" className="dock-button" title="Show UI (⌘\)" onClick={() => setUiHidden(false)}><IconEye aria-hidden /><span>Show UI</span></Button>
@@ -404,20 +421,20 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
                 }
               }}><IconComponents aria-hidden />Show components</DropdownMenuCheckboxItem>
               <DropdownMenuItem onSelect={() => setUiHidden(true)}><IconEyeOff aria-hidden />Hide UI<DropdownMenuShortcut>⌘\</DropdownMenuShortcut></DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => { pendingFileAction.current = () => setDialog("help"); }}><IconKeyboard aria-hidden />Canvas controls</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => { pendingFileAction.current = () => setHelpOpen(true); }}><IconKeyboard aria-hidden />Canvas controls</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
           <span className="sr-only" role="status">{status}</span>
           <span className="dock-slash" aria-hidden>/</span>
-          <DockPanel label="Pages" count={room.pages.length} open={open === "pages"} onOpenChange={toggle("pages")} className="dock-pages" side="bottom"
+          <DockPanel desktop={desktop} label="Pages" count={room.pages.length} open={open === "pages"} onOpenChange={toggle("pages")} className="dock-pages" side="bottom"
             trigger={
               <Button variant="ghost" size="lg" className="dock-button dock-page-button">
                 <span>{page?.name ?? "Pages"}</span>
                 <ChevronDown className="dock-chevron" aria-hidden />
               </Button>
             }>
-            <PageList pages={room.pages} current={page?.id ?? null} counts={counts} nodesOf={(id) => room.pageNodes(id)}
-              outline={open === "pages" && page ? pageOutline(hidingComponents ? withoutComponents(room.pageNodes(page.id)) : room.pageNodes(page.id), { selection: liveSelection, toggled: openSections }) : []}
+            <PageList room={room} current={page?.id ?? null}
+              selection={liveSelection} openSections={openSections} hideComponents={hidingComponents}
               onPage={(id) => { selectPage(id); setOpen(null); }}
               onToggleSection={(id, next) => setOpenSections((current) => new Map(current).set(id, next))}
               onDesign={(id) => { focusNodes([id]); setOpen(null); }} />
@@ -426,7 +443,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
       </div>}
       {!readOnly && !uiHidden && <div className={cn("editor-notch editor-collaboration notch", narrow ? "notch-bl" : "notch-tr")} onKeyDown={stop}>
         <nav aria-label="Collaboration" className="dock-bar">
-          <DockPanel label="In this file" count={people.length} open={open === "people"} onOpenChange={toggle("people")} className="dock-people" side="bottom" align="end"
+          <DockPanel desktop={desktop} label="In this file" count={people.length} open={open === "people"} onOpenChange={toggle("people")} className="dock-people" side="bottom" align="end"
             trigger={<Button variant="ghost" size="lg" className="dock-button dock-people-button" aria-label={room.status === "open" ? `${people.length} ${people.length === 1 ? "person" : "people"} in this file` : "Reconnecting to people in this file"}
               title={people.map((p) => p.id === user.id ? `${p.name} (you)` : p.name).join(", ") || "Reconnecting…"}>
               <AvatarStack max={desktop ? 4 : 2} size={24}>{people.length
@@ -450,12 +467,12 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
           </DockPanel>
           <NotificationBell size="lg" className="dock-button" side="bottom" onOpenChange={(next) => { if (next) setOpen(null); }} />
           <Button ref={commentsTrigger} variant="ghost" size="lg" className="dock-button dock-comments-button" aria-label={chat ? "Chat" : `Comments, ${openComments} open`} aria-pressed={commentsOpen || commentMode}
-            aria-expanded={commentsShown} aria-controls="comments-panel"
+            aria-expanded={commentsShown} aria-controls={commentsShown || commentsVisited ? "comments-panel" : undefined}
             onKeyDown={e => { if (chat && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "c") { e.preventDefault(); openChat(); } }}
             title={chat ? "Chat (C)" : "Comments (C to add)"} onClick={() => { setCommentsOpen((value) => !value); setCommentMode(false); setOpen(null); }}>
             <IconMessageCircle aria-hidden /><span className="dock-comments-count">{chat ? "Chat" : openComments > 99 ? "99+" : openComments || ""}</span>
           </Button>
-          <DockPanel label="Share" open={open === "share"} onOpenChange={toggle("share")} className="dock-share" side="bottom" align="end"
+          <DockPanel desktop={desktop} label="Share" open={open === "share"} onOpenChange={toggle("share")} className="dock-share" side="bottom" align="end"
             trigger={
               <Button size={narrow ? "icon-lg" : "lg"} className="dock-share-button" aria-label="Share file">
                 {narrow ? <Link2 aria-hidden /> : <span className="dock-share-label">Share</span>}
@@ -469,7 +486,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
       {chat && <FlowDialog fileId={file.id} room={room} selected={selected[0]?.id} open={dialog === "flow"} onClose={() => setDialog(null)} />}
       {chat && <ImplementationNotes fileId={file.id} room={room} selected={selected} open={dialog === "notes"} onClose={() => setDialog(null)} />}
       {chat && <VersionHistory fileId={file.id} open={dialog === "versions"} onClose={() => setDialog(null)} />}
-      <ResponsiveDialog title="Canvas controls" open={dialog === "help"} onOpenChange={(next) => setDialog(next ? "help" : null)}>
+      {helpOpen !== null && <ResponsiveDialog title="Canvas controls" open={helpOpen} onOpenChange={setHelpOpen}>
         <div className="canvas-help">
           <div className="touch-help">
             <dl>
@@ -496,7 +513,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
             {!readOnly && <p>{chat ? "Open Chat to create a frame or change selected designs." : "The canvas is view only. Ask an agent to add, move or remove designs."}</p>}
           </div>
         </div>
-      </ResponsiveDialog>
+      </ResponsiveDialog>}
     </div>
   );
 }
@@ -505,11 +522,10 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
  * One notch control and its panel: a popover under its notch on wide screens, a bottom sheet on phones.
  * The panel's label is its one visible heading, so content inside never repeats it.
  */
-function DockPanel({ label, count, action, open, onOpenChange, onEscapeKeyDown, trigger, className, side = "top", align = "start", children }: {
-  label: string; count?: number; action?: ReactNode; open: boolean; onOpenChange: (open: boolean) => void;
+function DockPanel({ desktop, label, count, action, open, onOpenChange, onEscapeKeyDown, trigger, className, side = "top", align = "start", children }: {
+  desktop: boolean; label: string; count?: number; action?: ReactNode; open: boolean; onOpenChange: (open: boolean) => void;
   onEscapeKeyDown?: (e: globalThis.KeyboardEvent) => void; trigger: ReactElement; className?: string; side?: "top" | "bottom"; align?: "start" | "end"; children: ReactNode;
 }) {
-  const desktop = useDesktop();
   const content = useRef<HTMLDivElement>(null);
   const change = (next: boolean) => {
     // Commit an edited name before closing removes its input.
@@ -553,19 +569,50 @@ function DockPanel({ label, count, action, open, onOpenChange, onEscapeKeyDown, 
 
 const designCount = (n: number) => `${n} design${n === 1 ? "" : "s"}`;
 
+const pageListData = new WeakMap<Room, {
+  revision: number;
+  counts: Map<string, number>;
+  search: ReturnType<typeof createPageSearch>;
+}>();
+
+function getPageListData(room: Room) {
+  const cached = pageListData.get(room);
+  if (cached?.revision === room.pageListRevision) return cached;
+  const counts = new Map<string, number>();
+  const sections = new Map<string, string[]>();
+  for (const node of room.nodes.values()) {
+    if (node.kind !== "section") {
+      counts.set(node.pageId, (counts.get(node.pageId) ?? 0) + 1);
+    } else {
+      const names = sections.get(node.pageId);
+      if (names) names.push(node.name);
+      else sections.set(node.pageId, [node.name]);
+    }
+  }
+  const data = { revision: room.pageListRevision, counts, search: createPageSearch(room.pages, (id) => sections.get(id)) };
+  pageListData.set(room, data);
+  return data;
+}
+
 /**
  * Every page of the file, and the current page's outline: its sections, with the screens of open sections.
  * A search narrows the pages to those whose name, description or a section matches; the query clears when the panel closes.
  * Members only navigate here; agents add, rename, reorder and delete pages.
  */
-function PageList({ pages, current, counts, outline, nodesOf, onPage, onToggleSection, onDesign }: {
-  pages: Page[]; current: string | null; counts: ReadonlyMap<string, number>; outline: OutlineItem[];
-  nodesOf: (pageId: string) => readonly CanvasNode[];
+function PageList({ room, current, selection, openSections, hideComponents, onPage, onToggleSection, onDesign }: {
+  room: Room; current: string | null; selection: readonly string[]; openSections: ReadonlyMap<string, boolean>; hideComponents: boolean;
   onPage: (id: string) => void; onToggleSection: (id: string, open: boolean) => void; onDesign: (id: string) => void;
 }) {
   const [query, setQuery] = useState("");
-  const searching = query.trim() !== "";
-  const matches = searchPages(pages, query, nodesOf);
+  const trimmedQuery = query.trim();
+  const searching = trimmedQuery !== "";
+  const { counts, search } = getPageListData(room);
+  const matches = useMemo(() => search(trimmedQuery), [search, trimmedQuery]);
+  const pageNodes = current ? room.pageNodes(current) : null;
+  const nodes = useMemo(() => pageNodes && hideComponents ? withoutComponents(pageNodes) : pageNodes, [pageNodes, hideComponents]);
+  const outline = useMemo(() => nodes && !searching
+    ? pageOutline(nodes, { selection, toggled: openSections })
+    : [], [nodes, selection, openSections, searching]);
   const tree = (items: OutlineItem[]): ReactNode => items.map((item) => item.kind === "section" ? (
     <li key={item.node.id} className="outline-section">
       <button type="button" className="outline-row outline-section-row" aria-expanded={item.open} onClick={() => onToggleSection(item.node.id, !item.open)}
@@ -589,20 +636,22 @@ function PageList({ pages, current, counts, outline, nodesOf, onPage, onToggleSe
         value={query} onChange={(e) => setQuery(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && searching && matches.length) { e.preventDefault(); onPage(matches[0]!.page.id); } }} />
     </InputGroup>
-    {searching && !matches.length ? <p className="page-search-empty" role="status">No page or section matches “{query.trim()}”.</p> :
-    <ul className="page-list" aria-label={searching ? `Pages matching ${query.trim()}` : "Pages"}>
+    {searching && !matches.length ? <p className="page-search-empty" role="status">No page or section matches “{trimmedQuery}”.</p> :
+    <ul className="page-list" aria-label={searching ? `Pages matching ${trimmedQuery}` : "Pages"}>
       {matches.map(({ page: p, sections }) => {
         const Icon = p.kind === "design-system" ? IconLayoutGrid : FileText;
         const active = p.id === current;
+        const matchingSections = sections.join(", ");
+        const count = counts.get(p.id) ?? 0;
         return <li key={p.id} className="page-item">
           <button type="button" className={cn("page-option", active && "key")} aria-current={active ? "page" : undefined} onClick={() => onPage(p.id)}>
             <Icon className="page-icon" aria-hidden />
             <span className="page-option-text">
               <span className="truncate">{p.name}{p.kind === "design-system" && <span className="sr-only"> · Design System page</span>}</span>
-              {sections.length > 0 ? <span className="page-description" title={sections.join(", ")}>Sections: {sections.join(", ")}</span>
+              {sections.length > 0 ? <span className="page-description" title={matchingSections}>Sections: {matchingSections}</span>
                 : p.description && <span className="page-description" title={p.description}>{p.description}</span>}
             </span>
-            <span className="page-count" aria-label={designCount(counts.get(p.id) ?? 0)}>{counts.get(p.id) ?? 0}</span>
+            <span className="page-count" aria-label={designCount(count)}>{count}</span>
           </button>
           {active && !searching && outline.length > 0 && <ul className="page-outline" aria-label={`Sections on ${p.name}`}>{tree(outline)}</ul>}
         </li>;
@@ -630,10 +679,10 @@ const HIDE_COMPONENTS_KEY = "sharpner:hide-components";
 /** Whether this browser hides component nodes outside the Design System page. One setting for every file. */
 function useHiddenComponents() {
   const [hide, setHide] = useState(() => { try { return localStorage.getItem(HIDE_COMPONENTS_KEY) === "1"; } catch { return false; } });
-  const update = (next: boolean) => {
+  const update = useCallback((next: boolean) => {
     setHide(next);
     try { next ? localStorage.setItem(HIDE_COMPONENTS_KEY, "1") : localStorage.removeItem(HIDE_COMPONENTS_KEY); } catch { /* private mode keeps it for this tab */ }
-  };
+  }, []);
   return [hide, update] as const;
 }
 

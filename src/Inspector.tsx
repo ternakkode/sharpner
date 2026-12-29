@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import type { ElementPatch } from "../shared/chat-schema";
-import { scopeDesign } from "../shared/component-scope";
+import { useFrameDocument } from "./use-frame-document";
 import { foundations } from "../shared/design-system";
 import { cssValue, inspectElements, type Inspectable } from "../shared/inspect";
 import { inspectDocument, inspectReply } from "../shared/inspect-document";
@@ -35,17 +35,17 @@ type Selection = { item: Inspectable; color: string; padding: number };
 export default function Inspector(props: Props): ReactElement {
   const { room, inspect } = props;
   const frame = room.nodes.get(inspect.session.id);
-  const cached = room.sources.get(inspect.session.id);
+  const document = useFrameDocument(room, "inspect", inspect.session.id);
 
-  if (!frame || !cached || cached.rev !== frame.rev) return <p role="status">Loading frame…</p>;
+  if (!frame || !document) return <p role="status">Loading frame…</p>;
 
   return (
     <Projection
       key={frame.rev}
       {...props}
       frame={frame}
-      source={cached.source}
-      design={scopeDesign(cached.source, room.design())}
+      source={document.source}
+      design={document.design}
     />
   );
 }

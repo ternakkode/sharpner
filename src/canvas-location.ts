@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CanvasNode, Page } from "../shared/types";
 import type { Room } from "./room";
 import { navigate, useLocation } from "./router";
@@ -26,7 +26,8 @@ export function resolveCanvasLocation(requested: CanvasLocation, pages: Page[], 
   }
   page ??= (!requested.pageId && !requested.selection.length ? pages.find((page) => page.id === savedPageId) : undefined)
     ?? pages[0];
-  return { pageId: page?.id ?? null, selection: requested.selection.filter((id) => page && nodes.get(id)?.pageId === page.id) };
+  const selection = requested.selection.filter((id) => page && nodes.get(id)?.pageId === page.id);
+  return { pageId: page?.id ?? null, selection: selection.length === requested.selection.length ? requested.selection : selection };
 }
 
 /** Works for member URLs and anonymous view links; retains unrelated query parameters and the hash. */
@@ -43,18 +44,18 @@ export function canvasLocationUrl(url: URL, view: CanvasLocation): string {
 export function useCanvasLocation(fileId: string, room: Room) {
   const loc = useLocation();
   const [savedPageId] = useState(() => localStorage.getItem(`sharpner:page:${fileId}`));
-  const requested = readCanvasLocation(new URL(loc, location.origin).search);
-  const view = resolveCanvasLocation(requested, room.pages, room.nodes, savedPageId);
+  const requested = useMemo(() => readCanvasLocation(new URL(loc, location.origin).search), [loc]);
+  const view = useMemo(() => resolveCanvasLocation(requested, room.pages, room.nodes, savedPageId), [requested, room, room.metadataRevision, savedPageId]);
   const [selectionFocus, setSelectionFocus] = useState(() => selectionFocusFor(requested.selection));
   const observedLocation = useRef(loc);
   const ownNavigation = useRef<string | null>(null);
 
-  const update = (next: CanvasLocation, replace = false) => {
+  const update = useCallback((next: CanvasLocation, replace = false) => {
     const to = canvasLocationUrl(new URL(location.href), next);
     if (to === location.pathname + location.search + location.hash) return;
     ownNavigation.current = to.split("#")[0]!;
     navigate(to, { replace });
-  };
+  }, []);
 
   useEffect(() => {
     if (observedLocation.current === loc) return;
@@ -68,10 +69,9 @@ export function useCanvasLocation(fileId: string, room: Room) {
     if (room.status === "open" && view.pageId) update(view, true);
   }, [loc, room.status, view.pageId, JSON.stringify(view.selection)]);
 
-  return { ...view, selectionFocus,
-    selectPage: (pageId: string) => { setSelectionFocus(NO_FOCUS); update({ pageId, selection: [] }); },
-    selectNodes: (selection: string[]) => { setSelectionFocus(NO_FOCUS); update({ pageId: view.pageId, selection }, true); },
-    /** Select nodes on this page and fit them, as following a link to them would; Back returns to the previous view. */
-    focusNodes: (selection: string[]) => { setSelectionFocus(selectionFocusFor(selection)); update({ pageId: view.pageId, selection }); },
-  };
+  const selectPage = useCallback((pageId: string) => { setSelectionFocus(NO_FOCUS); update({ pageId, selection: [] }); }, [update]);
+  const selectNodes = useCallback((selection: string[]) => { setSelectionFocus(NO_FOCUS); update({ pageId: view.pageId, selection }, true); }, [update, view.pageId]);
+  // Back returns to the previous view after fitting a design from the pages panel.
+  const focusNodes = useCallback((selection: string[]) => { setSelectionFocus(selectionFocusFor(selection)); update({ pageId: view.pageId, selection }); }, [update, view.pageId]);
+  return { ...view, selectionFocus, selectPage, selectNodes, focusNodes };
 }

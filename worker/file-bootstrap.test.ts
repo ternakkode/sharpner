@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ fileFor: vi.fn(), workspaceFor: vi.fn(), roomFetch: vi.fn() }));
+const mocks = vi.hoisted(() => ({ fileFor: vi.fn(), fileDetailsFor: vi.fn(), roomFetch: vi.fn() }));
 vi.mock("./member", () => ({ MEMBER: { id: "alice", login: "alice", name: "Alice", avatar_url: null } }));
-vi.mock("./data", async (original) => ({ ...await original<typeof import("./data")>(), fileFor: mocks.fileFor, workspaceFor: mocks.workspaceFor, room: () => ({ fetch: mocks.roomFetch }) }));
+vi.mock("./data", async (original) => ({ ...await original<typeof import("./data")>(), fileFor: mocks.fileFor, fileDetailsFor: mocks.fileDetailsFor, room: () => ({ fetch: mocks.roomFetch }) }));
 vi.mock("./room", () => ({ FileRoom: class {} }));
 vi.mock("./thumbnail-queue", () => ({ ThumbnailQueue: class {} }));
 vi.mock("./mcp", async () => ({ mcp: new (await import("hono")).Hono() }));
@@ -17,7 +17,7 @@ const env = { ALLOWED_HOSTS: "sharpner.example", DB: { prepare: () => ({ bind: (
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.fileFor.mockResolvedValue(file);
-  mocks.workspaceFor.mockResolvedValue(workspace);
+  mocks.fileDetailsFor.mockResolvedValue({ file, workspace, files: [], shareToken: null });
   mocks.roomFetch.mockResolvedValue(new Response(null, { status: 204 }));
 });
 
@@ -28,8 +28,7 @@ describe("file bootstrap", () => {
     }, env);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ user, file, workspace, files: [], shareToken: null });
-    expect(mocks.fileFor).toHaveBeenCalledWith(env, user.id, file.id);
-    expect(mocks.workspaceFor).toHaveBeenCalledWith(env, user.id, workspace.id);
+    expect(mocks.fileDetailsFor).toHaveBeenCalledWith(env, user.id, file.id);
   });
 
   it("names the built-in member to the socket, replacing a forged author", async () => {
@@ -42,11 +41,11 @@ describe("file bootstrap", () => {
   });
 
   it("does not return the author or file bootstrap to another workspace's member", async () => {
-    mocks.fileFor.mockResolvedValue(null);
+    mocks.fileDetailsFor.mockResolvedValue(null);
     const response = await app.request("https://sharpner.example/api/files/file_design", {}, env);
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: "not found" });
-    expect(mocks.workspaceFor).not.toHaveBeenCalled();
+    expect(mocks.fileDetailsFor).toHaveBeenCalledWith(env, user.id, file.id);
   });
 
   it("lets a member rename a file but not change its library or upload into its canvas", async () => {
