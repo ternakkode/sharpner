@@ -102,12 +102,10 @@ async function microphone(
   };
 }
 
-type RecognitionResult = { results: SpeechRecognitionResultList };
-type RecognitionError = { error: string };
 type Recognition = {
   onstart: Listening;
-  onresult: (event: RecognitionResult) => void;
-  onerror: (event: RecognitionError) => void;
+  onresult: (event: SpeechRecognitionEvent) => void;
+  onerror: (event: SpeechRecognitionErrorEvent) => void;
   onend: () => void;
   start: () => void;
   abort: () => void;

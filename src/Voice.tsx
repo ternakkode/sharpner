@@ -129,7 +129,9 @@ function useVoice({ thread, target, disabled, send }: Props) {
     return () => capture.abort();
   }, [session, disabled, working, reply, muted, target]);
 
-  usePlayback(reply, session, () => setReply(""), end);
+  const skip = () => setReply("");
+
+  usePlayback(reply, session, skip, end);
 
   return {
     session,
@@ -140,7 +142,7 @@ function useVoice({ thread, target, disabled, send }: Props) {
     muted,
     setMuted,
     reply,
-    skip: () => setReply(""),
+    skip,
     statusText: reply ? "Speaking" : muted ? "Muted" : working || disabled ? "Paused" : phase,
   };
 }

@@ -5,7 +5,7 @@ import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import { createInterface } from "node:readline";
+import { createInterface, type Interface } from "node:readline";
 import { z } from "zod";
 import { agentEnvironment } from "./references";
 import { MAX_COMMENT_BODY } from "../../shared/comments";
@@ -26,8 +26,7 @@ type Capture = {
   append?: (audio: string) => boolean;
 };
 
-type Relay = (input: string, res: ServerResponse) => Promise<void>;
-export function voiceRelay(): Relay {
+export function voiceRelay() {
   let active: Capture | undefined;
 
   return async (input: string, res: ServerResponse) => {
@@ -94,7 +93,7 @@ async function listen(capture: Capture, res: ServerResponse) {
 
 type Child = ChildProcessByStdio<Writable, Readable, null>;
 type Outcome = { text: string } | { error: string };
-const memberRole = "user";
+type Write = (id: number | undefined, method: string, params?: object) => boolean;
 
 async function transcribe(child: Child, cwd: string, capture: Capture, res: ServerResponse) {
   const lines = createInterface({ input: child.stdout });
@@ -105,9 +104,9 @@ async function transcribe(child: Child, cwd: string, capture: Capture, res: Serv
   child.stdin.on("error", stop);
   child.once("exit", stop);
   res.once("close", stop);
-  const write = (id: number | undefined, method: string, params?: object) =>
+  const write: Write = (id, method, params) =>
     child.stdin.write(JSON.stringify({ id, method, params }) + "\n");
-  const messages = lines[Symbol.asyncIterator]();
+  const messages = readMessages(lines);
   let outcome: Outcome = { error: unavailable };
 
   try {
@@ -153,8 +152,19 @@ const isolatedThread = z.object({
 });
 const fatal = new Set(["thread/realtime/error", "thread/realtime/closed", "turn/started"]);
 
-type Write = (id: number | undefined, method: string, params?: object) => boolean;
-type Messages = AsyncIterableIterator<string>;
+type Messages = ReturnType<typeof readMessages>;
+
+// An error or a request from the CLI ends the capture.
+async function* readMessages(lines: Interface) {
+  for await (const line of lines) {
+    const message = JSON.parse(line);
+
+    if (message.error || (message.id !== undefined && message.method)) return;
+
+    yield message;
+  }
+}
+
 async function initialize(messages: Messages, cwd: string, write: Write) {
   async function response(id: number) {
     while (true) {
@@ -162,12 +172,7 @@ async function initialize(messages: Messages, cwd: string, write: Write) {
 
       if (next.done) throw new Error(unavailable);
 
-      const message = JSON.parse(next.value);
-
-      if (message.error || (message.id !== undefined && message.method))
-        throw new Error(unavailable);
-
-      if (message.id === id) return message.result;
+      if (next.value.id === id) return next.value.result;
     }
   }
 
@@ -226,11 +231,7 @@ async function transcript({
 }: Realtime): Promise<Outcome> {
   let packets = 0;
 
-  for await (const line of messages) {
-    const { id, error, method, params } = JSON.parse(line);
-
-    if (error || (id !== undefined && method)) break;
-
+  for await (const { method, params } of messages) {
     if (params?.threadId !== threadId) continue;
 
     if (fatal.has(method)) break;
@@ -271,8 +272,7 @@ function memberTranscript(
   params: Transcript,
   packets: number,
 ): Outcome | undefined {
-  if (!packets || method !== "thread/realtime/transcript/done" || params.role !== memberRole)
-    return;
+  if (!packets || method !== "thread/realtime/transcript/done" || params.role !== "user") return;
 
   const text = params.text.trim();
 
