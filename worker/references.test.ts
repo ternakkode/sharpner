@@ -39,6 +39,7 @@ function fixture() {
           ('app','workspace','App','member',0,0), ('other','workspace','Other','member',0,0)`);
   const room = {
     referenceRemoved: vi.fn(),
+    takeChatBinding: vi.fn(),
     pages: () => [{ id: "p", name: "Page" }],
     comment: () => ({ anchor: { pageId: "p" }, revision: 1, messages: [] }),
     chatContext: () => ({ context: { nodes: [] }, renderComponents: [] }),
@@ -97,7 +98,9 @@ it("keeps examples in the file and only exposes selected references to a turn", 
   expect(await (await request(list)).json()).toEqual([saved]);
   expect(await (await request(list, "other")).json()).toEqual([]);
   expect(await (await read([])).json()).toMatchObject({ references: [] });
+  expect(room.takeChatBinding).toHaveBeenCalledWith("chat", 1, "codex");
   expect((await read([saved.id], "other")).ok).toBe(false);
+  expect(room.takeChatBinding).toHaveBeenCalledTimes(1);
   expect(await (await read([saved.id])).json()).toMatchObject({ references: [saved], nodes: [] });
   expect((await read([saved.id, saved.id])).status).toBe(400);
   const remove = { action: "delete", id: saved.id };
