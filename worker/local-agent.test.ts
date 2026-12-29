@@ -173,3 +173,46 @@ it("guards file memory, validates explicit writes and reports concurrent saves",
   expect((await patch(change)).status).toBe(409);
   expect(mocks.update).toHaveBeenCalledWith(change);
 });
+
+it("restricts Design DNA review and evidence writes to the local file page", async () => {
+  const path = origin + "/api/files/file/memory";
+  const request = (method: string, body: object, page = "/f/file") =>
+    app.request(
+      path,
+      {
+        method,
+        headers: { origin, referer: origin + page },
+        body: JSON.stringify(body),
+      },
+      {} as Env,
+    );
+  const query = { pageId: "p", message: "", targets: [], review: true };
+  const save = {
+    version: 1,
+    revision: 3,
+    action: "save",
+    origin: "design-dna",
+    source: null,
+    pageId: null,
+    evidence: { kind: "screenshot", id: crypto.randomUUID() },
+    rule: { key: "accentColor", value: "#ff3344" },
+  };
+
+  expect((await request("POST", query, "/s/token")).status).toBe(403);
+  expect((await request("PATCH", save, "/f/other")).status).toBe(403);
+  expect((await request("POST", query)).status).toBe(200);
+  expect(
+    (
+      await request("PATCH", {
+        ...save,
+        evidence: { kind: "scope", frames: [{ id: "a", rev: 1 }] },
+      })
+    ).status,
+  ).toBe(400);
+  expect(
+    (await request("PATCH", { ...save, rule: { key: "accentColor", value: "url(x)" } })).status,
+  ).toBe(400);
+  mocks.update.mockReturnValueOnce({ revision: 4 });
+  expect((await request("PATCH", save)).status).toBe(200);
+  expect(mocks.update).toHaveBeenCalledWith(save);
+});

@@ -101,8 +101,16 @@ Open **Memory** beside the Chat target to inspect the context, save a rule for
 the file or a page, edit it or forget it. For example, save a row height of 36 px
 for the file and 52 px for Bugs. The page rule wins on Bugs. Ask for a one-time
 exception in Chat without changing either rule. If you link a source frame and
-it changes, review the rule in Memory before using it again. Chat never saves
-rules from drafts or approvals.
+it changes, review the rule in Memory before using it again. Open **Review Design DNA**
+to compare suggestions from the design system, unchanged approved frames and
+repeated patterns in the current Chat scope. Follow the source links, edit the
+value or scope, then accept or decline each rule. Refresh to check current
+evidence. Only accepted preferences guide new chats with Claude Code or Codex CLI.
+
+For an image of your own UI, save it in **References**. In Design DNA, choose
+the screenshot to estimate an accent color and repeated row spacing in your
+browser. This does not attach it to a message. Pixel estimates cannot identify
+fonts or tokens. Removing the screenshot makes its rules stale.
 
 Chat runs on local HTTP at `127.0.0.1` or `localhost` with `pnpm start` or
 `pnpm dev`. Keep that port private. A remote deployment retains Comments.

@@ -1,3 +1,4 @@
+import { topic, type Evidence, type Suggestion } from "./design-dna";
 import type { Target } from "./agent";
 import type { Brand } from "./types";
 
@@ -9,9 +10,10 @@ export type DesignRule =
   | { key: "density"; value: (typeof densities)[number] }
   | { key: "layout"; value: (typeof layouts)[number] }
   | { key: "loadingState"; value: (typeof loadingStates)[number] }
-  | { key: "rowHeight"; value: number }
+  | { key: "rowHeight" | "gap" | "cornerRadius" | "textSize"; value: number }
+  | { key: "accentColor"; value: string }
   | {
-      key: "spacing" | "bodyFont" | "headingFont" | "primaryColor" | "primaryAction";
+      key: "spacing" | "radius" | "bodyFont" | "headingFont" | "primaryColor" | "primaryAction";
       value: string;
     };
 
@@ -20,6 +22,11 @@ export const ruleLabels = {
   rowHeight: "Row height (px)",
   layout: "Layout",
   spacing: "Spacing token",
+  radius: "Radius token",
+  gap: "Gap (px)",
+  textSize: "Text size (px)",
+  cornerRadius: "Corner radius (px)",
+  accentColor: "Accent color",
   bodyFont: "Body font",
   headingFont: "Heading font",
   primaryColor: "Primary color",
@@ -46,7 +53,9 @@ export function ruleChoices(key: DesignRule["key"], refs: RuleReferences): reado
       return refs.tokens.filter((t) => t.startsWith("--color-"));
     case "spacing":
       return refs.tokens.filter((t) => /^--spacing(-|$)/.test(t));
-    case "rowHeight":
+    case "radius":
+      return refs.tokens.filter((t) => /^--radius(-|$)/.test(t));
+    default:
       return [];
   }
 }
@@ -61,6 +70,7 @@ export type Preference = {
   source: (Target & { name: string }) | null;
   origin: "member" | "design-dna";
   reason?: string;
+  evidence?: Evidence;
 };
 
 export type SavedPreference = Preference & {
@@ -72,6 +82,7 @@ export type MemorySnapshot = {
   version: 1;
   revision: number;
   preferences: SavedPreference[];
+  declined?: DesignRule[];
 };
 
 export type SavePreference = Omit<Preference, "id" | "source"> & {
@@ -82,15 +93,24 @@ export type SavePreference = Omit<Preference, "id" | "source"> & {
 export type MemoryChange = { version: 1; revision: number } & (
   | SavePreference
   | { action: "forget"; id: string }
+  | { action: "decline" | "restore"; rule: DesignRule }
 );
 
 export function effectivePreferences(snapshot: MemorySnapshot, pageId: string): SavedPreference[] {
   const active = snapshot.preferences.filter((p) => p.status === activeRule);
 
-  const local = active.filter((p) => p.pageId === pageId);
-  const overrides = new Set(local.map((p) => p.rule.key));
+  const explicit = new Set(
+    active
+      .filter((p) => p.origin === "member" && (!p.pageId || p.pageId === pageId))
+      .map((p) => topic(p.rule)),
+  );
 
-  return [...active.filter((p) => p.pageId === null && !overrides.has(p.rule.key)), ...local];
+  const eligible = active.filter((p) => p.origin === "member" || !explicit.has(topic(p.rule)));
+
+  const local = eligible.filter((p) => p.pageId === pageId);
+  const overrides = new Set(local.map((p) => topic(p.rule)));
+
+  return [...eligible.filter((p) => p.pageId === null && !overrides.has(topic(p.rule))), ...local];
 }
 
 export type MemoryQuery = { pageId: string; targets: Target[]; message: string };
@@ -122,6 +142,7 @@ export type DesignMemory = {
 };
 
 export type MemoryPreview = MemorySnapshot & {
+  suggestions?: Suggestion[];
   context: DesignMemory;
   definitions: string[];
   references: RuleReferences;

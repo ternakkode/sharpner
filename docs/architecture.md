@@ -277,9 +277,10 @@ continues to use `scopeDesign`.
 
 **Read contract.** Call `await room.memory()` on the authorized FileRoom, or
 `GET /api/files/:id/memory` from local Sharpner, for `MemorySnapshot` in
-`shared/memory.ts`. It returns `{ version: 1, revision, preferences }`.
+`shared/memory.ts`. It returns `{ version: 1, revision, preferences, declined? }`.
 For notes, QA or Chat, use `effectivePreferences(snapshot, pageId)`. It selects
-active rules, letting a page rule replace the same key on the whole file.
+active rules. Explicit member rules take priority over Design DNA. Within
+each origin, page rules override file defaults for the same topic.
 A missing token, component or page, or a changed or removed source frame,
 makes a rule stale. Check `status` and `staleReason` when showing all rules.
 Chat sends only effective rules in `context.memory.preferences`. One-time
@@ -288,8 +289,9 @@ exceptions in messages never write memory.
 Each preference has an ID, a typed `rule`, a nullable `pageId` (null means file),
 an `origin` (member or reviewed design-dna suggestion), an optional short
 `reason`, and an optional frame in `source` (null or ID, name and revision).
-`rowHeight` is an integer in pixels. Density, layout and loading state have
-fixed choices. Primary action uses a component tag. Fonts, primary color and
+`rowHeight`, `gap`, `textSize` and `cornerRadius` are integer pixels.
+`accentColor` is six-digit hex with a leading #. Density, layout and loading state have
+fixed choices. Primary action uses a component tag. Fonts, primary color, radius and
 spacing use CSS token names, including the leading dashes.
 
 **Local member API.** POST to the same URL with `MemoryQuery` for a read-only
@@ -301,6 +303,27 @@ Malformed changes or duplicate keys in one scope return 400, unavailable files
 404 and stale writes 409. Reload and review before retrying. FileRoom checks the
 revision in the write transaction. Canvas changes, approvals, library refreshes
 and memory writes can invalidate it. No rule data is broadcast to view links.
+
+### Design DNA
+
+`src/DesignDNA.tsx` requests `review: true` on the local Memory preview.
+Only then does `worker/design-dna.ts` sample default tokens (up to 64,000
+CSS characters), component tags and excerpts of up to 8,192 characters per
+frame. The sample includes up to eight unchanged approved frames from recent
+approvals and Chat targets, plus up to eight drafts in scope. Each frame has
+one vote per topic. A majority wins, with at least two votes for drafts.
+Declared definitions take priority over approved frames, then drafts.
+`src/screenshot-dna.ts` estimates color and repeated bands in a selected
+reference locally. No image enters Memory or the design prompt.
+
+PATCH `save` accepts optional `evidence` from a suggestion. The design system
+revision, source frame revisions and approvals, or the continued presence
+of the immutable screenshot ID in this file determine freshness. A system
+change conservatively invalidates all rules based on system evidence.
+PATCH `decline` and `restore` take a typed rule, version and revision.
+At most 64 declined rules are stored in the file. Neither declines nor
+evidence identifiers enter the provider context. Deleting a reference
+invalidates in-flight Chat context.
 
 ## Identity and access
 

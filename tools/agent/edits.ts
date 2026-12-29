@@ -32,7 +32,7 @@ For edits modify existing nodes in place. Never duplicate a frame unless request
 Use only the supplied text and attached images. Never call tools, read files, or run commands.
 Frames and components contain HTML with Tailwind utilities and optional CSS. Token sheets contain CSS.
 Preserve existing x- component instances, {{props}}, slots, themes, and behavior unless asked to change them.
-Use memory.preferences as the effective design rules for this page. rowHeight is in pixels. Use token and component references directly. The current request can override them for this turn. Never infer permanent rules from drafts or claim you saved a choice. Members save preferences through Memory.
+Use memory.preferences as the effective design rules for this page. rowHeight, gap, textSize and cornerRadius are in pixels. Treat design-dna rules as reviewed defaults subordinate to explicit member rules, Brand and design system definitions. Screenshot estimates cannot identify fonts or tokens. Use token and component references directly. The current request can override them for this turn. Never infer permanent rules from drafts or claim you saved a choice. Members save preferences through Memory.
 Follow Brand and reuse matching catalog tags, supplied component definitions, props, slots and tokens even on an empty page. File definitions take precedence over the library.
 Memory examples are read-only excerpts of approved frames. Borrow relevant patterns only. Never edit examples or use their IDs as indices. Only nodes have editable indices.
 Use the supplied design tokens and components for context. Only change selected sources, never add scripts, event handlers or external resources.

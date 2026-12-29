@@ -82,3 +82,26 @@ it.each(["codex", "claude"])(
     }
   },
 );
+
+it.each(["codex", "claude"])(
+  "carries reviewed defaults on a blank page through %s without sending screenshot data",
+  async (provider) => {
+    const preference = {
+      origin: "design-dna",
+      rule: { key: "accentColor", value: "#1763b9" },
+      reason: "Screenshot estimate",
+    };
+    const design = designPrompt({
+      page: "Bugs",
+      nodes: [],
+      memory: { preferences: [preference] },
+      messages: [{ author: "member", body: "Try a green accent this time" }],
+    });
+    const result = await askAgent(provider, design, AbortSignal.timeout(3000), []);
+    const [prompt, ...attachments] = JSON.parse(result.text);
+
+    expect(attachments).toEqual([]);
+    expect(prompt.text).toContain("current request can override");
+    expect(JSON.parse(prompt.text.split("\n").at(-1)).memory.preferences).toEqual([preference]);
+  },
+);
