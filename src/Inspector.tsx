@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -69,10 +70,7 @@ function useProjection({ inspect, source, design, frame, onPick }: Session) {
   const [unavailable, setUnavailable] = useState("");
   const [selection, setSelection] = useState<Selection>();
   const [patch, setPatch] = useState<ElementPatch>({});
-
-  const close = useRef(inspect.close);
-
-  close.current = inspect.close;
+  const close = useEffectEvent(() => inspect.close());
 
   useEffect(() => {
     const timer = setTimeout(
@@ -84,7 +82,7 @@ function useProjection({ inspect, source, design, frame, onPick }: Session) {
 
       if (!reply) return;
 
-      if (reply.type === "inspect-exit") return close.current();
+      if (reply.type === "inspect-exit") return close();
 
       if (reply.type === "inspect-ready") {
         clearTimeout(timer);
@@ -93,8 +91,6 @@ function useProjection({ inspect, source, design, frame, onPick }: Session) {
 
         return;
       }
-
-      if (reply.type !== "inspect-pick") return;
 
       const item = session.elements.get(reply.offset);
 

@@ -59,6 +59,11 @@ ${stateInstruction}
 ${designContext(context)}`;
 }
 
+/** Agents sometimes wrap the requested JSON in a markdown fence. */
+export function replyJson(text: string): unknown {
+  return JSON.parse(text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"));
+}
+
 type Answer = { summary: string; changes: SourceChange[]; frames: z.infer<typeof newFrame>[] };
 
 export function readEdits({ nodes, state }: SelectionContext, text: string): Answer {
@@ -66,9 +71,7 @@ export function readEdits({ nodes, state }: SelectionContext, text: string): Ans
   let parsed;
 
   try {
-    parsed = reply.parse(
-      JSON.parse(text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1")),
-    );
+    parsed = reply.parse(replyJson(text));
   } catch {
     throw new Error(invalid);
   }

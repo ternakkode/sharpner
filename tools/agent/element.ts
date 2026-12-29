@@ -1,7 +1,8 @@
 import { z } from "zod";
-import type { SelectionContext, SourceChange } from "../../shared/agent";
+import { maxContextChars, type SelectionContext, type SourceChange } from "../../shared/agent";
 import { elementPatch, type ElementTarget } from "../../shared/chat-schema";
 import { inspectElements, editElement, type Inspectable } from "../../shared/inspect";
+import { replyJson } from "./edits";
 
 const reply = z.strictObject({
   summary: z.string().trim().min(1).max(4000),
@@ -23,7 +24,8 @@ async function requestEdit(
     element: { offset, tag, label, text: text?.value, style: style?.value },
   });
 
-  if (data.length > 200_000) throw new Error("That selection is too large. Try a smaller design.");
+  if (data.length > maxContextChars)
+    throw new Error("That selection is too large. Try a smaller design.");
 
   const raw = await ask(`You are the design agent in Sharpner Chat. Answer the last member message.
 Only edit the selected element at the given source offset in this one frame. Preserve every other instance and shared definition.
@@ -35,7 +37,7 @@ For a question or unsupported change, explain in summary and return an empty pat
 ${data}`);
 
   try {
-    return reply.parse(JSON.parse(raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1")));
+    return reply.parse(replyJson(raw));
   } catch {
     throw new Error(
       "The agent didn’t return a usable element edit. Ask for text, colour or padding.",

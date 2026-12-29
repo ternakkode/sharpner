@@ -4,8 +4,7 @@ import { foundations } from "./design-system";
 import { escapeHtml } from "./specimens";
 import type { DesignSystem } from "./types";
 
-type Span = { startOffset: number; endOffset: number };
-type Field = Span & { value: string; attr?: string };
+type Field = { startOffset: number; endOffset: number; value: string; attr?: string };
 export type Inspectable = Omit<ElementTarget, "patch"> & {
   label: string;
   text?: Field;
@@ -18,7 +17,6 @@ const supported = new Set(
     " ",
   ),
 );
-const unavailable = "This content is generated or ambiguous. Pick an authored element instead.";
 
 function attribute(node: Tree.Element, name: string): Field {
   const loc = node.sourceCodeLocation!;
@@ -131,7 +129,8 @@ export function cssValue(value: string | number): string {
 }
 
 function replaceField(source: string, field: Field | undefined, value: string): string {
-  if (!field) throw new Error(unavailable);
+  if (!field)
+    throw new Error("This content is generated or ambiguous. Pick an authored element instead.");
 
   const escaped = escapeHtml(value);
   const prefix = field.startOffset === field.endOffset ? " " : "";

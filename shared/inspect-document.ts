@@ -3,7 +3,7 @@ import { frameDocument, type DesignSystem } from "./types";
 import type { Inspectable } from "./inspect";
 
 type PickMessage = { type: "inspect-pick"; offset: number; color: string; padding: number };
-type Reply = PickMessage | { type: "inspect-exit" | "inspect-ready" };
+type Reply = PickMessage | { type: "inspect-exit" } | { type: "inspect-ready" };
 
 export function inspectReply(
   event: MessageEvent,
@@ -195,8 +195,8 @@ export function inspectDocument(
   const parts: string[] = [];
   let at = 0;
 
-  for (const offset of [...elements.keys()].sort((a, b) => a - b)) {
-    const insert = offset + 1 + elements.get(offset)!.tag.length;
+  for (const { offset, tag } of [...elements.values()].sort((a, b) => a.offset - b.offset)) {
+    const insert = offset + 1 + tag.length;
 
     parts.push(source.slice(at, insert), " " + marker + '="' + offset + '"');
     at = insert;
