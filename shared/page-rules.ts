@@ -23,16 +23,7 @@ export type PageRules = {
 export function pageRules(page: PageRules["page"], preview: MemoryPreview, css: string): PageRules {
   const { preferences, brand, catalog } = preview.context;
 
-  const rules = preferences.map<PageRules["rules"][number]>(
-    ({ rule, pageId, reason, origin, source }) => ({
-      ...rule,
-      ...(typeof rule.value === "number" && { unit: "px" }),
-      scope: pageId === null ? "file" : "page",
-      reason,
-      origin,
-      source: source && { name: source.name, revision: source.rev },
-    }),
-  );
+  const rules = scopedRules(preferences);
   const names = new Set(rules.map(({ value }) => value));
 
   return {
@@ -66,4 +57,17 @@ function referencedTokens(css: string, names: Set<string | number>) {
   }
 
   return Object.fromEntries(included);
+}
+
+export function scopedRules(preferences: Preference[]): PageRules["rules"] {
+  return preferences.map<PageRules["rules"][number]>(
+    ({ rule, pageId, reason, origin, source }) => ({
+      ...rule,
+      ...(typeof rule.value === "number" && { unit: "px" }),
+      scope: pageId === null ? "file" : "page",
+      reason,
+      origin,
+      source: source && { name: source.name, revision: source.rev },
+    }),
+  );
 }

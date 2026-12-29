@@ -3,6 +3,7 @@ import { guardHost, guardOrigin } from "./guard";
 import { MEMBER, WORKSPACE_ID } from "./member";
 import { serveAsset, servePreviewBatch } from "./assets";
 import { createFile, fileFor, newShareToken, room, sharedFile, workspaceFiles, workspaceFor } from "./data";
+import { notesRoutes } from "./notes-routes";
 import { flowRoutes } from "./flow-routes";
 import { versionRoutes } from "./version-routes";
 import { memoryRoutes } from "./memory-routes";
@@ -95,6 +96,7 @@ api.route("/", versionRoutes);
 api.route("/", references);
 api.route("/", memoryRoutes);
 api.route("/", flowRoutes);
+api.route("/", notesRoutes);
 
 api.post("/workspaces/:id/files", async (c) => {
   const workspace = await workspaceFor(c.env, c.get("user").id, c.req.param("id"));

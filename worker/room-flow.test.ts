@@ -1,3 +1,5 @@
+import type { NotesSnapshot } from "./implementation-notes";
+import { markdown, prepareNotes } from "../src/implementation-notes";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Flow } from "../shared/flow";
@@ -72,7 +74,8 @@ function fixture() {
       prepare: () => ({
         bind: (user: string, file: string) => ({
           run: async () => {},
-          first: async () => (user === MEMBER.id && file === "file" ? { id: file } : null),
+          first: async () =>
+            user === MEMBER.id && file === "file" ? { id: file, name: "Tracker" } : null,
           all: async () => ({ results: [] }),
         }),
       }),
@@ -197,4 +200,168 @@ it("rejects foreign, missing and non-frame targets, malformed actions and viewer
   ).toBe(403);
   expect((await request("/api/files/foreign/flow")).status).toBe(404);
   expect((await request("/api/shared/" + "x".repeat(43) + "/flow")).status).toBe(404);
+});
+
+const notesPath = "/api/files/file/implementation-notes";
+const editor = { origin, referer: origin + "/f/file" };
+const postNotes = (body: object, headers: HeadersInit = editor) => ({
+  method: "POST",
+  headers,
+  body: JSON.stringify(body),
+});
+
+it("requires local file access and current approved frames for implementation notes", async () => {
+  const { room, apply, pageId, request, put } = fixture();
+  const selection = { pageId, targets: [list] };
+
+  for (const headers of [
+    { origin },
+    { ...editor, referer: origin + "/s/viewer" },
+    { ...editor, origin: "null" },
+    { ...editor, "x-share-token": "viewer" },
+    { ...editor, "x-forwarded-for": "other" },
+  ])
+    expect((await request(notesPath, postNotes(selection, headers))).status).toBe(403);
+
+  expect((await request(notesPath, postNotes({ pageId, targets: [] }))).status).toBe(400);
+  expect((await request(notesPath, postNotes({ pageId, targets: [list, list] }))).status).toBe(400);
+  await apply(
+    [list, detail, error].map(({ id }) => ({
+      t: "node.put",
+      id,
+      node: { pageId, name: id, source: "<main>Issues</main>" },
+    })),
+  );
+
+  await put(flow);
+  room.approve("file", ["list", "error"], true, human);
+  const saved = postNotes({ flowRevision: 1 });
+
+  expect((await request(notesPath, saved)).status).toBe(409);
+  room.approve("file", ["detail"], true, human);
+
+  expect(await (await request(notesPath, saved)).json()).toMatchObject({
+    flow: { ...flow, revision: 1 },
+    frames: [list, detail, error],
+  });
+  expect((await request(notesPath, postNotes({ flowRevision: 2 }))).status).toBe(409);
+
+  await apply([{ t: "node.put", id: "list", node: { source: "Changed" } }]);
+  expect((await request(notesPath, saved)).status).toBe(409);
+  expect((await request(notesPath, postNotes(selection))).status).toBe(409);
+});
+
+it("exports scoped evidence and marks dependency drift in both note formats", async () => {
+  const { room, apply, pageId, request } = fixture();
+  const source = '<x-save></x-save>\n```\n# Fake\n<img src="data:image/png;base64,PRIVATE">';
+  const name = "Issues `\n# Fake";
+
+  await apply([
+    {
+      t: "node.put",
+      id: "tokens",
+      node: { pageId, kind: "tokens", source: ":root { --ink: blue; }" },
+    },
+    {
+      t: "node.put",
+      id: "save",
+      node: { pageId, kind: "component", name: "Save", source: "<button>Save</button>" },
+    },
+    {
+      t: "node.put",
+      id: "other",
+      node: { pageId, kind: "component", name: "Other", source: "PRIVATE" },
+    },
+    { t: "node.put", id: "list", node: { pageId, name, source, width: 390 } },
+  ]);
+  const [approval] = room.approve("file", ["list"], true, human);
+  const now = vi.spyOn(Date, "now").mockReturnValue(approval.approvedAt + 1);
+
+  try {
+    await apply([{ t: "node.put", id: "save", node: { source: "<button>Keep</button>" } }]);
+  } finally {
+    now.mockRestore();
+  }
+
+  const memory = await room.updateMemory({
+    action: "save",
+    version: 1,
+    revision: (await room.memory()).revision,
+    source: null,
+    pageId,
+    origin: "member",
+    rule: { key: "layout", value: "split" },
+    reason: "Keep context",
+  });
+  const rev = room.node("list")!.rev;
+  const response = await request(notesPath, postNotes({ pageId, targets: [{ id: "list", rev }] }));
+  const snapshot = (await response.json()) as NotesSnapshot;
+
+  expect(snapshot).toMatchObject({
+    contextRevision: memory?.revision,
+    flow: null,
+    frames: [{ rev, changedSinceApproval: true, viewport: { width: 390, height: null } }],
+    pages: [{ rules: [{ scope: "page", reason: "Keep context", value: "split" }] }],
+    components: [{ tag: "x-save", html: "<button>Keep</button>" }],
+    tokens: ":root { --ink: blue; }",
+  });
+  expect(JSON.stringify(snapshot)).not.toContain("PRIVATE");
+
+  const checks = [{ width: 390, findings: [{ severity: "error" as const, detail: "Clipping" }] }];
+  const reviews = new Map([["list", { rev, checks }]]);
+  const notes = prepareNotes(snapshot, reviews);
+  const text = markdown(notes);
+
+  expect(text).toContain("390 px — Findings");
+  expect(text).toContain("1440 px — Untested");
+  expect(text).toContain("Changed since approval");
+  expect(text).toContain("Keep context");
+  expect(text).toContain("````html\n<x-save>");
+  expect(text).toContain("`` Issues ` # Fake ``");
+  expect(text).not.toContain("PRIVATE");
+  reviews.set("list", { rev: rev - 1, checks });
+  expect(markdown(prepareNotes(snapshot, reviews))).not.toContain("Clipping");
+});
+
+it("reports linked states without exporting Chat or the linked draft source", async () => {
+  const { room, apply, pageId, request } = fixture();
+
+  await apply([{ t: "node.put", id: list.id, node: { pageId, source: "Issues" } }]);
+  room.approve("file", [list.id], true, human);
+  const thread = room.createComment(
+    "file",
+    { pageId, nodeId: null, x: 0, y: 0, unpinned: true },
+    "Private request",
+    human,
+  );
+
+  await room.apply(
+    "file",
+    origin,
+    [
+      {
+        t: "node.put",
+        id: "loading",
+        node: { pageId, kind: "frame", name: "Waiting", source: "Private draft" },
+      },
+    ],
+    { ...human, agent: true },
+    {
+      pageId,
+      targets: [list],
+      threadId: thread.id,
+      revision: thread.revision,
+      summary: "Private reply",
+      contextRevision: (await room.memory()).revision,
+      stateTurn: { state: "Loading", designRev: (await room.designSystem()).designRev },
+    },
+  );
+  const result = await request(notesPath, postNotes({ pageId, targets: [list] }));
+  const snapshot = (await result.json()) as NotesSnapshot;
+
+  expect(snapshot.frames[0].states).toMatchObject([
+    { state: "Loading", name: "Waiting", originalRev: 1, stale: false },
+  ]);
+  expect(JSON.stringify(snapshot)).not.toContain("Private");
+  expect(snapshot.frames[0].questions.join(" ")).not.toContain("Loading");
 });
