@@ -111,5 +111,14 @@ localAgent.post("/files/:id/local-agent", async (c) => {
     .map((m) => ({ author: m.author.agent ? "agent" : "member", body: m.body }));
   const pin = thread.anchor.unpinned ? undefined : { x: thread.anchor.x, y: thread.anchor.y };
 
-  return c.json({ nodes, design, messages, page: page.name, pin } satisfies SelectionContext);
+  const context = { nodes, design, messages, page: page.name, pin } satisfies SelectionContext;
+
+  // Drafts can introduce tags outside the prompt's scope. Only the local renderer gets these definitions.
+  return c.json({ ...context, renderComponents: renderComponents(components) });
 });
+
+function renderComponents(components: SelectionContext["design"]["components"]) {
+  const size = components.reduce((total, c) => total + c.tag.length + c.html.length, 0);
+
+  return components.length <= 2000 && size <= 2_000_000 ? components : null;
+}

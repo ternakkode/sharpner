@@ -174,10 +174,10 @@ export function mergeDesignSystems(library: DesignSystem | null | undefined, own
  * attributes and `<slot></slot>` takes its children. Expansion waits until the document is parsed, so an
  * instance's children are always there to slot (elements can upgrade mid-parse if a tag is already defined).
  */
-const componentScript = (defs: ComponentDef[], forceStates: boolean) => {
+export function componentProgram(defs: ComponentDef[], forceStates: boolean): string {
   const byTag: Record<string, string> = {};
   for (const d of defs) byTag[d.tag] = d.html;
-  return String.raw`<script>(()=>{
+  return String.raw`(()=>{
 ${forceStates ? forceStateScript : ""}
 const C=${JSON.stringify(byTag).replace(/</g, "\\u003c")};
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
@@ -188,8 +188,8 @@ const h=d;
 const kids=this.innerHTML;this.style.display="contents";
 this.innerHTML=h.replace(/\{\{\s*([\w-]+)\s*(?:\|([^|}]*)(?:\|[^}]*)?)?\}\}/g,(_,k,v)=>esc(this.hasAttribute(k)?this.getAttribute(k):(v||"").trim())).replace(/<slot\s*\/?>(\s*<\/slot>)?/gi,()=>kids);
 ${forceStates ? `if(this.dataset.spState)SP_STATE(this,this.dataset.spState.split(" "));` : ""}
-}});})()</script>`;
-};
+}});})()`;
+}
 
 /** Wraps HTML into the document rendered inside a live iframe, in thumbnails, and in screenshots. */
 export function frameDocument(html: string, opts: { base?: string; measure?: boolean; pace?: boolean; design?: DesignSystem; compiledTailwind?: boolean; tailwindCss?: string; fontCss?: string } = {}): string {
@@ -219,7 +219,7 @@ export function frameDocument(html: string, opts: { base?: string; measure?: boo
   const probe = opts.measure
     ? `<script>(()=>{let h=0;const post=()=>{const n=Math.ceil(document.body.getBoundingClientRect().height);if(n!==h){h=n;parent.postMessage({sharpnerHeight:n},"*")}};new ResizeObserver(post).observe(document.body);addEventListener("load",post)})()</script>`
     : "";
-  const tail = (opts.design?.components.length ? componentScript(opts.design.components, forceStates) : "") + probe;
+  const tail = (opts.design?.components.length ? `<script>${componentProgram(opts.design.components, forceStates)}</script>` : "") + probe;
   if (/^\s*(<!doctype|<html)/i.test(html)) {
     // Live previews are srcdoc documents, which never use quirks mode. Without a doctype the thumbnail
     // renderer would: <body> stretches to the viewport and auto-height nodes measure as tall as the page.

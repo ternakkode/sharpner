@@ -72,7 +72,15 @@ token sheets or sections to narrow the request. Use **Pin a chat** for a specifi
 spot. Changing a component or token sheet can affect other designs that use it.
 Chat shares messages with members of the file and sends the latest 16 messages,
 target sources and relevant design system context to the chosen provider.
-Changes apply automatically. **Stop** cancels a pending turn. A saved message
+Chat checks up to six changed designs offline in local Chromium. Set `CHROME_BIN`
+to its executable if Sharpner cannot find it. Checks skip authored scripts,
+network resources and interactions. New issues such as horizontal overflow can
+trigger one more request to the same provider with the draft and diagnostics.
+Checked changes apply automatically. If checks are unavailable or a repair
+fails, Chat leaves the canvas intact. Download the draft JSON or available
+screenshot from the latest reply before sending again or reloading.
+
+**Stop** cancels a pending turn. A saved message
 stays in history even if you stop the agent. Use **Retry** after a failed turn.
 
 Open **Version history** in the local file menu to compare and undo a whole Chat

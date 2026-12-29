@@ -142,6 +142,7 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
     panel.current?.querySelector("textarea")?.focus();
   };
   const failure = active && agent.failure?.id === active.id ? agent.failure : null;
+  const inspection = agent.inspection?.id === currentDetail?.id && agent.inspection?.revision === currentDetail?.revision ? agent.inspection : null;
   const pinned = draft ?? (active && !active.anchor.unpinned ? active.anchor : null);
   const chatBox = chat && scope && <div className="comment-reply chat-box">
     {agent.pending && <div className="chat-progress" role="status"><IconSparkles aria-hidden />
@@ -221,6 +222,10 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
                   title="Delete reply" disabled={busy || !online || agent.pending === active.id} onClick={() => void deleteReply(active, message.id)}><IconTrash aria-hidden /></Button>}
               </div>
               <p><MentionText body={message.body} mentions={message.mentions} userId={userId} /></p>
+              {chat && inspection && message === currentDetail.messages.at(-1) && message.author.agent && <>
+                {inspection.screenshot && <Button asChild size="sm" variant="link"><a download="sharpner-check.jpg" href={`data:image/jpeg;base64,${inspection.screenshot}`}>Screenshot</a></Button>}
+                {inspection.draft && <Button asChild size="sm" variant="link"><a download="sharpner-draft.json" href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(inspection.draft))}`}>Download draft</a></Button>}
+              </>}
             </div>
           </article>)}
         {active.resolvedAt !== null && <p className="comment-resolved"><IconCheck aria-hidden />Resolved by {active.resolvedBy?.name ?? "a member"}</p>}

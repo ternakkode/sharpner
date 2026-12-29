@@ -83,6 +83,10 @@ it("refuses browser edits, shared hosts and unavailable files", async () => {
 it("scopes context and submits only the requested source and agent reply", async () => {
   expect(await (await request(read)).json()).toMatchObject({
     design: { components: [{ tag: "x-card", html: "Card" }] },
+    renderComponents: [
+      { tag: "x-card", html: "Card" },
+      { tag: "x-other", html: "Excluded" },
+    ],
     messages: [{ body: "Edit" }],
   });
   expect((await request({ ...write, targets: [] })).status).toBe(400);
