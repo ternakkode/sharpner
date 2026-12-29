@@ -184,6 +184,7 @@ export function Voice(props: Props): ReactElement {
   const { session, start, end, notice, fallback, muted, setMuted, reply, skip, statusText } =
     useVoice(props);
   const mic = useRef<HTMLButtonElement>(null);
+  const mute = useRef<HTMLButtonElement>(null);
   const restore = () => {
     end();
     requestAnimationFrame(() => mic.current?.focus());
@@ -241,11 +242,19 @@ export function Voice(props: Props): ReactElement {
         {session.browser ? "Browser" : "Codex"} · {statusText}
       </span>
       {reply && (
-        <Button variant="secondary" size="sm" onClick={skip}>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            mute.current?.focus();
+            skip();
+          }}
+        >
           Skip
         </Button>
       )}
       <Button
+        ref={mute}
         autoFocus
         variant="ghost"
         size="sm"

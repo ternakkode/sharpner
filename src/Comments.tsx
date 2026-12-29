@@ -235,6 +235,7 @@ export function CommentsPanel({ conversation, details, agent, chat, room, userId
     <div className="chat-target">
       {pinned && <IconMapPin aria-hidden />}
       <span>{scope.error ?? (pinned && !inspect && !agent.exploring ? label(pinned) : scope.label)}</span>
+      {!inspect && <Button type="button" size="sm" className="ml-auto" variant={agent.exploring ? "secondary" : "ghost"} disabled={saving || !!agent.pending} aria-pressed={agent.exploring} onClick={agent.toggleExplore}>Explore layouts</Button>}
       {draft && <Button variant="ghost" size="icon-sm" aria-label="Remove pin" onClick={onCancelDraft}><IconX aria-hidden /></Button>}
     </div>
     <div className="flex flex-wrap items-center gap-1 pb-2">
@@ -255,7 +256,7 @@ export function CommentsPanel({ conversation, details, agent, chat, room, userId
       </NativeSelect>
       <ChatOptions key={JSON.stringify([active?.id ?? draftKey, agent.provider])} fileId={chat.fileId} provider={agent.provider}
         settings={agent.settings} change={agent.configure} disabled={saving || !!agent.pending} />
-      {!inspect && <Button type="button" size="sm" variant="ghost" disabled={saving || !!agent.pending} aria-pressed={agent.exploring} onClick={agent.toggleExplore}>Explore layouts</Button>}</>}
+</>}
       onSubmit={async (body, mentions) => { await send(body, mentions); }} />
   </div>;
 
