@@ -8,6 +8,8 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { providers, type Provider } from "../../shared/agent";
+import type { Reference } from "../../shared/references";
+import { agentEnvironment, referencePrompt } from "./references";
 
 const adapters = {
   codex: "@agentclientprotocol/codex-acp",
@@ -20,7 +22,7 @@ async function codexEnvironment(script: string, cwd: string, signal: AbortSignal
   const { stdout } = await promisify(execFile)(
     process.execPath,
     [script, "cli", "mcp", "list", "--json"],
-    { cwd, signal },
+    { cwd, signal, env: agentEnvironment() },
   );
   const servers = z
     .array(
@@ -77,18 +79,21 @@ const sessionMeta = {
   },
 };
 
+type AgentResponse = { text: string; imagesSkipped: boolean };
+
 export async function askAgent(
   provider: Provider,
   prompt: string,
   signal: AbortSignal,
-): Promise<string> {
+  references: Reference[] = [],
+): Promise<AgentResponse> {
   const script = fileURLToPath(new URL("./index.js", import.meta.resolve(adapters[provider])));
   const cwd = await mkdtemp(join(tmpdir(), "sharpner-agent-"));
 
   try {
     const env = provider === "codex" ? await codexEnvironment(script, cwd, signal) : {};
 
-    return await promptAgent(script, cwd, env, provider, prompt, signal);
+    return await promptAgent(script, cwd, env, provider, prompt, signal, references);
   } catch {
     signal.throwIfAborted();
     throw new Error(
@@ -106,11 +111,12 @@ async function promptAgent(
   provider: Provider,
   prompt: string,
   signal: AbortSignal,
+  references: Reference[],
 ) {
   signal.throwIfAborted();
   const child = spawn(process.execPath, [script], {
     cwd,
-    env: { ...process.env, ...env },
+    env: { ...agentEnvironment(), ...env },
     stdio: ["pipe", "pipe", "ignore"],
     detached: process.platform !== "win32",
   });
@@ -151,7 +157,7 @@ async function promptAgent(
 
   try {
     signal.throwIfAborted();
-    await agent.request("initialize", {
+    const init = await agent.request("initialize", {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: {},
     });
@@ -162,14 +168,15 @@ async function promptAgent(
     });
 
     sessionId = session.sessionId;
+    const { blocks, imagesSkipped } = referencePrompt(references, init.agentCapabilities);
     const turn = await agent.request("session/prompt", {
       sessionId,
-      prompt: [{ type: "text", text: prompt }],
+      prompt: [{ type: "text", text: prompt }, ...blocks],
     });
 
     if (turn.stopReason !== "end_turn") throw new Error("Incomplete turn");
 
-    return text;
+    return { text, imagesSkipped };
   } finally {
     signal.removeEventListener("abort", cancel);
     connection.close();

@@ -12,6 +12,7 @@ import { toast } from "./toast";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { providers, type Provider } from "../shared/agent";
+import { References } from "./references/References";
 import { chatScope, useChat, type ChatContext } from "./chat";
 import { Textarea } from "@/components/ui/textarea";
 
@@ -20,7 +21,7 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
   chat?: ChatContext; room: Room; userId: string; owner: boolean; open: boolean; activeId: string | null; draft: CommentAnchor | null;
   onSelect: (thread: CommentThread | null) => void; onNew: () => void; onClose: () => void; onCancelDraft: () => void;
 }) {
-  const agent = useChat(chat);
+
   const [history, setHistory] = useState(false);
   const [filter, setFilter] = useState<"open" | "resolved">("open");
   const [detail, setDetail] = useState<CommentDetail | null>(null);
@@ -38,6 +39,7 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
   const online = room.status === "open";
   // One new comment is drafted at a time. Placing it again moves it, so its text stays with it.
   const draftKey = chat ? `new:${chat.page.id}` : "new";
+  const agent = useChat(chat, active?.id ?? draftKey);
   const composer = (key: string) => ({ body: drafts[key] ?? "", members, onBodyChange: (body: string) => setDrafts((previous) => {
     const next = { ...previous };
     if (body) next[key] = body; else delete next[key];
@@ -155,8 +157,10 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
     <div className="chat-target">
       {pinned && <IconMapPin aria-hidden />}
       <span>{scope.error ?? (pinned ? label(pinned) : scope.label)}</span>
+      <References fileId={chat.fileId} provider={agent.provider} disabled={!!agent.pending} included={agent.included} change={agent.include} />
       {draft && <Button variant="ghost" size="icon-sm" aria-label="Remove pin" onClick={onCancelDraft}><IconX aria-hidden /></Button>}
     </div>
+    {agent.included.length > 0 && <p className="mb-2 text-xs text-muted-foreground">{providers[agent.provider]} gets the selected notes and links. Screenshots are sent only if supported.</p>}
     <CommentComposer key={active?.id ?? draftKey} {...composer(active ? `reply:${active.id}` : draftKey)}
       label="Message" placeholder="Describe a change or ask a question…" submit="Send"
       disabled={!online || !!agent.pending || !!scope.error || !!active && (!currentDetail || !!error)}

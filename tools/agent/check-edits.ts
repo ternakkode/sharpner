@@ -69,10 +69,10 @@ ${JSON.stringify({ previousReply, diagnostics: initial.problems.slice(0, 20) })}
   let repaired: Answer;
 
   try {
-    const reply = await askAgent(provider, prompt, signal);
+    const { text } = await askAgent(provider, prompt, signal, context.references);
 
     signal.throwIfAborted();
-    repaired = readEdits(context, reply);
+    repaired = readEdits(context, text);
   } catch {
     signal.throwIfAborted();
 

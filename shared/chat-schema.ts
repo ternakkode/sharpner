@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { maxTargets } from "./agent";
+import { maxIncluded } from "./references";
 
 const id = z.string().min(1).max(128);
 const target = z.object({ id, rev: z.int().positive() });
@@ -14,6 +15,11 @@ const turn = z.object({
 export const chatRequest = turn
   .extend({
     fileId: z.uuid(),
+    referenceIds: z
+      .array(z.uuid())
+      .max(maxIncluded)
+      .refine((ids) => new Set(ids).size === ids.length)
+      .optional(),
     targets: z
       .array(target)
       .max(maxTargets)

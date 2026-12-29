@@ -22,6 +22,15 @@ const node = {
 };
 const context = {
   nodes: [node],
+  references: [
+    {
+      id: "8805b071-4261-43ba-9cac-dd4a9247892a",
+      aspect: "layout",
+      notes: "Spacing",
+      image: "testPNG",
+      link: "",
+    },
+  ],
   design: { tokens: "@theme { --color-ink: #123456; }", components: [] },
   renderComponents: [{ tag: "x-title", html: "<h1><slot></slot></h1>" }],
   messages: [{ author: "member", body: "Title the list Bugs" }],
@@ -31,6 +40,10 @@ const edit = (replace) =>
   JSON.stringify({ summary: "Changed the title.", edits: [{ index: 0, find: original, replace }] });
 const invalid = edit('<p class="w-[430px] text-[#aaa]">Bugs</p>');
 const valid = edit("<x-title>Bugs</x-title>");
+
+function respond(...replies) {
+  for (const text of replies) askAgent.mockResolvedValueOnce({ text, imagesSkipped: false });
+}
 
 afterEach(() => {
   vi.resetAllMocks();
@@ -64,9 +77,14 @@ async function turn() {
     const origin = `http://127.0.0.1:${server.address().port}`;
     const result = await fetch(origin + "/api/agent/chat", {
       method: "POST",
-      headers: { origin, "content-type": "application/json" },
+      headers: {
+        origin,
+        referer: origin + "/f/2f54bc31-374a-43ac-b622-2b534af9f8c3",
+        "content-type": "application/json",
+      },
       body: JSON.stringify({
         fileId: "2f54bc31-374a-43ac-b622-2b534af9f8c3",
+        referenceIds: [context.references[0].id],
         targets: [{ id: "n", rev: 7 }],
         revision: 3,
         threadId: "test",
@@ -87,7 +105,7 @@ async function turn() {
 it.skipIf(!localChromium())(
   "repairs a new regression once, with original context and revisions, and measures the result",
   async () => {
-    askAgent.mockResolvedValueOnce(invalid).mockResolvedValueOnce(valid);
+    respond(invalid, valid);
     const { applied, result } = await turn();
 
     expect(askAgent).toHaveBeenCalledTimes(2);
@@ -100,6 +118,9 @@ it.skipIf(!localChromium())(
     expect(repair).toContain("Horizontal overflow of 40px");
     expect(repair).toContain('"width":390');
     expect(repair).not.toContain("<slot>");
+    expect(repair).not.toContain("testPNG");
+    for (const call of askAgent.mock.calls) expect(call[3]).toEqual(context.references);
+    expect(applied).not.toHaveProperty("referenceIds");
     expect(applied).toMatchObject({
       changes: [{ id: "n", rev: 7, source: "<x-title>Bugs</x-title>" }],
       revision: 3,
@@ -116,9 +137,7 @@ it.skipIf(!localChromium())(
 it.skipIf(!localChromium())(
   "keeps an unresolved draft off the canvas and never asks a third time",
   async () => {
-    askAgent
-      .mockResolvedValueOnce(invalid)
-      .mockResolvedValueOnce(edit("<x-unknown>Bugs</x-unknown>"));
+    respond(invalid, edit("<x-unknown>Bugs</x-unknown>"));
     const { applied, result } = await turn();
 
     expect(askAgent).toHaveBeenCalledTimes(2);
@@ -132,10 +151,10 @@ it.skipIf(!localChromium())(
 it.skipIf(!localChromium())(
   "leaves existing overflow alone and rejects a repair that drops the edit",
   async () => {
-    askAgent.mockResolvedValueOnce(edit(original.replace("Before", "Bugs")));
+    respond(edit(original.replace("Before", "Bugs")));
     expect((await turn()).applied.changes).toHaveLength(1);
     expect(askAgent).toHaveBeenCalledTimes(1);
-    askAgent.mockResolvedValueOnce(invalid).mockResolvedValueOnce('{"summary":"Oops","edits":[]}');
+    respond(invalid, '{"summary":"Oops","edits":[]}');
     expect((await turn()).applied.changes).toEqual([]);
     expect(askAgent).toHaveBeenCalledTimes(3);
   },
@@ -144,14 +163,14 @@ it.skipIf(!localChromium())(
 
 it("distinguishes unavailable rendering, replies without edits and cancellation", async () => {
   vi.stubEnv("CHROME_BIN", "/missing/chrome");
-  askAgent.mockResolvedValueOnce(invalid);
+  respond(invalid);
   const { applied, result } = await turn();
 
   expect(applied.summary).toContain("Visual checks unavailable");
   expect(applied.changes).toEqual([]);
   expect(result.draft.changes[0].rev).toBe(7);
   expect(askAgent).toHaveBeenCalledTimes(1);
-  askAgent.mockResolvedValueOnce('{"summary":"Hello","edits":[]}');
+  respond('{"summary":"Hello","edits":[]}');
   expect((await turn()).applied.summary).toBe("Hello");
   const aborted = AbortSignal.abort();
 
@@ -179,7 +198,7 @@ it.skipIf(!localChromium())(
     askAgent.mockImplementationOnce(async () => {
       controller.abort();
 
-      return valid;
+      return { text: valid, imagesSkipped: false };
     });
     await expect(
       checkEdits(context, readEdits(context, invalid), invalid, "codex", controller.signal),
@@ -192,7 +211,7 @@ it.skipIf(!localChromium())(
 it.skipIf(!localChromium())(
   "holds a repair that hides the requested text to avoid overflow",
   async () => {
-    askAgent.mockResolvedValueOnce(invalid).mockResolvedValueOnce(edit("<p hidden>Bugs</p>"));
+    respond(invalid, edit("<p hidden>Bugs</p>"));
     const { applied, result } = await turn();
 
     expect(applied.changes).toEqual([]);
