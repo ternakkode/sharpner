@@ -1,6 +1,6 @@
 import { commentBody, chatAnchor } from "./comment-schema";
 import { commentPoint } from "../shared/comments";
-import type { AgentBinding, AgentReply, Provider } from "../shared/agent";
+import { providers, type AgentBinding, type AgentReply, type Provider } from "../shared/agent";
 import type { Rect } from "../shared/layout";
 import type { Actor, CanvasNode, CommentAnchor, CommentDetail, CommentMessage, CommentThread } from "../shared/types";
 
@@ -9,6 +9,8 @@ export const COMMENT_SCHEMA = `CREATE TABLE IF NOT EXISTS comment_threads (
   CREATE INDEX IF NOT EXISTS comment_threads_page ON comment_threads(page_id);
   CREATE TABLE IF NOT EXISTS comment_messages (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, data TEXT NOT NULL);
   CREATE INDEX IF NOT EXISTS comment_messages_thread ON comment_messages(thread_id);`;
+
+const bindingKey = (id: string, provider: Provider) => `chat:${id}:${provider}`;
 
 /** Messages without tags keep their original shape. */
 const mentioning = (mentions: Actor[]) => mentions.length ? { mentions } : {};
@@ -34,14 +36,19 @@ export class Comments {
   takeBinding(id: string, revision: number, provider: Provider): AgentBinding | undefined {
     if (this.get(id).revision !== revision) throw new Error("This conversation changed.");
 
-    const key = `chat:${id}:${provider}`;
-    const row = this.sql.exec<{ v: string }>("DELETE FROM meta WHERE k = ? RETURNING v", key).toArray()[0];
+    const row = this.sql.exec<{ v: string }>("DELETE FROM meta WHERE k = ? RETURNING v", bindingKey(id, provider)).toArray()[0];
 
     return row && JSON.parse(row.v);
   }
 
   private forgetBindings(id: string) {
-    this.sql.exec("DELETE FROM meta WHERE k IN (?, ?)", `chat:${id}:codex`, `chat:${id}:claude`);
+    for (const provider of Object.keys(providers) as Provider[]) this.sql.exec("DELETE FROM meta WHERE k = ?", bindingKey(id, provider));
+  }
+
+  private remove(id: string) {
+    this.forgetBindings(id);
+    this.sql.exec(`DELETE FROM comment_messages WHERE thread_id = ?`, id);
+    this.sql.exec(`DELETE FROM comment_threads WHERE id = ?`, id);
   }
 
   create(anchor: CommentAnchor, body: string, author: Actor, mentions: Actor[] = []): CommentDetail {
@@ -75,7 +82,7 @@ export class Comments {
 
       thread.chat = { ...thread.chat, provider, [provider]: { model, effort } };
 
-      if (binding) this.sql.exec("INSERT OR REPLACE INTO meta VALUES (?, ?)", `chat:${id}:${provider}`, JSON.stringify(binding));
+      if (binding) this.sql.exec("INSERT OR REPLACE INTO meta VALUES (?, ?)", bindingKey(id, provider), JSON.stringify(binding));
     }
     thread.messages.push(message);
     thread.messageCount++;
@@ -101,10 +108,7 @@ export class Comments {
   /** Removes a thread with all its messages. Returns it as it was. */
   delete(id: string): CommentDetail {
     const thread = this.get(id);
-
-    this.forgetBindings(id);
-    this.sql.exec(`DELETE FROM comment_messages WHERE thread_id = ?`, id);
-    this.sql.exec(`DELETE FROM comment_threads WHERE id = ?`, id);
+    this.remove(id);
     return thread;
   }
 
@@ -132,9 +136,7 @@ export class Comments {
       if (node && node.pageId !== thread.anchor.pageId) {
         thread.anchor = { ...thread.anchor, pageId: node.pageId };
       } else if (!pages.has(thread.anchor.pageId)) {
-        this.forgetBindings(thread.id);
-        this.sql.exec(`DELETE FROM comment_messages WHERE thread_id = ?`, thread.id);
-        this.sql.exec(`DELETE FROM comment_threads WHERE id = ?`, thread.id);
+        this.remove(thread.id);
         deleted.push(thread.id);
         continue;
       } else if (thread.anchor.nodeId && !node) {

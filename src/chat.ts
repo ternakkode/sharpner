@@ -143,6 +143,7 @@ function editableNodes(pageNodes: CanvasNode[], selected: CanvasNode[]) {
 }
 
 type Attempt = { id: string; revision: number };
+type Pending = { id: string; provider: Provider };
 type Failure = Attempt & {
   message: string;
   explore?: boolean;
@@ -172,10 +173,9 @@ export type Chat = {
   included: string[];
   include: (ids: string[]) => void;
   provider: Provider;
-  pendingProvider: Provider;
   settings: AgentSettings;
   configure: (settings: AgentSettings) => void;
-  pending: string | null;
+  pending: Pending | null;
   failure: Failure | null;
   choose: (next: Provider) => void;
   run: (thread: Attempt, scope: Scope, signal?: AbortSignal) => Promise<string | undefined>;
@@ -209,11 +209,10 @@ export function useChat(
   const selected = choice?.draft === draft ? choice.settings : (saved ?? { provider: preferred });
   const { provider } = selected;
   const settings = selected[provider] ?? {};
-  const [pendingProvider, setPendingProvider] = useState<Provider>(provider);
   const [exploreDraft, setExploreDraft] = useState<string | null>(null);
   const exploring = !context?.inspect && exploreDraft === draft;
   const [review, setReview] = useState<Review | null>(null);
-  const [pending, setPending] = useState<string | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [inspection, setInspection] = useState<CheckResult | null>(null);
   const request = useRef<AbortController | null>(null);
@@ -249,8 +248,7 @@ export function useChat(
 
     setExploreDraft(scope.explore ? id : null);
     setChoice({ draft: id, settings: selected });
-    setPendingProvider(provider);
-    setPending(id);
+    setPending({ id, provider });
     setFailure(null);
     const { fileId, page } = context;
 
@@ -306,7 +304,6 @@ export function useChat(
     toggleExplore: () => setExploreDraft(exploring ? null : draft),
     review,
     provider,
-    pendingProvider,
     settings,
     configure: (next) => setChoice({ draft, settings: { ...selected, [provider]: next } }),
     included,

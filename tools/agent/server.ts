@@ -14,6 +14,15 @@ import { agentOptions, withAgent, type Prompt } from "./acp";
 import type { AgentBinding } from "../../shared/agent";
 import { designPrompt, readEdits } from "./edits";
 
+const routes = new Set<string | undefined>([
+  "/api/agent/chat",
+  "/api/agent/options",
+  "/api/agent/layouts",
+  "/api/agent/review",
+  "/api/agent/mobbin",
+  "/api/agent/voice",
+]);
+
 export function localChat(): Plugin {
   const voice = voiceRelay();
   const running = new Set<string>();
@@ -21,15 +30,7 @@ export function localChat(): Plugin {
 
   function install(server: PreviewServer | ViteDevServer) {
     server.middlewares.use((req, res, next) => {
-      if (
-        req.url !== "/api/agent/chat" &&
-        req.url !== "/api/agent/options" &&
-        req.url !== "/api/agent/layouts" &&
-        req.url !== "/api/agent/review" &&
-        req.url !== "/api/agent/mobbin" &&
-        req.url !== "/api/agent/voice"
-      )
-        return next();
+      if (!routes.has(req.url)) return next();
 
       void handle(req, res, running, voice, layouts);
     });
@@ -293,28 +294,33 @@ async function readBody(req: IncomingMessage) {
 function readRequest(req: IncomingMessage, json: string) {
   const value = JSON.parse(json);
 
-  if (req.url === "/api/agent/review") {
-    const review = reviewRequest.safeParse(value);
-    if (!review.success) throw new Error("Invalid frame review.");
+  switch (req.url) {
+    case "/api/agent/review": {
+      const review = parse(reviewRequest, value, "Invalid frame review.");
 
-    return { ...review.data, action: "review" as const };
+      return { ...review, action: "review" as const };
+    }
+
+    case "/api/agent/layouts":
+      return parse(layoutRequest, value, "Invalid layout request.");
+
+    case "/api/agent/options": {
+      const options = parse(optionsRequest, value, "Invalid agent options.");
+
+      return { ...options, action: "options" as const };
+    }
+
+    default: {
+      const chat = parse(chatRequest, value, "Invalid chat request.");
+
+      return { ...chat, action: "chat" as const };
+    }
   }
+}
 
-  if (req.url === "/api/agent/layouts") {
-    const input = layoutRequest.safeParse(value);
-    if (!input.success) throw new Error("Invalid layout request.");
+function parse<T extends z.ZodType>(schema: T, value: unknown, message: string): z.output<T> {
+  const result = schema.safeParse(value);
+  if (!result.success) throw new Error(message);
 
-    return input.data;
-  }
-
-  if (req.url === "/api/agent/options") {
-    const input = optionsRequest.safeParse(value);
-    if (!input.success) throw new Error("Invalid agent options.");
-    return { ...input.data, action: "options" as const };
-  }
-
-  const input = chatRequest.safeParse(value);
-  if (!input.success) throw new Error("Invalid chat request.");
-
-  return { ...input.data, action: "chat" as const };
+  return result.data;
 }

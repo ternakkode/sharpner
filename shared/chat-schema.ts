@@ -9,6 +9,7 @@ const target = z.object({ id, rev: z.int().positive() });
 export const reviewRequest = z.object({ fileId: z.uuid(), pageId: id, target }).strict();
 export const agentChoice = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:/@+\[\]-]{0,127}$/);
 const provider = z.enum(["codex", "claude"]);
+const settings = { model: agentChoice.optional(), effort: agentChoice.optional() };
 
 export const optionsRequest = z.strictObject({
   fileId: z.uuid(),
@@ -21,8 +22,7 @@ const turn = z.object({
   threadId: id,
   revision: z.int().positive(),
   provider,
-  model: agentChoice.optional(),
-  effort: agentChoice.optional(),
+  ...settings,
   state: z.enum(frameStates).optional(),
 });
 
@@ -92,8 +92,7 @@ export const localRequest = z.discriminatedUnion("action", [
     binding: z
       .strictObject({
         sessionId: id,
-        model: agentChoice.optional(),
-        effort: agentChoice.optional(),
+        ...settings,
         directory: z.uuid(),
         scope: z.string().regex(/^[0-9a-f]{64}$/),
       })

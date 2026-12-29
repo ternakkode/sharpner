@@ -217,7 +217,7 @@ export function CommentsPanel({ conversation, details, agent, chat, room, userId
 
   const chatBox = chat && scope && <div className="comment-reply chat-box">
     {agent.pending && <div className="chat-progress" role="status"><IconSparkles aria-hidden />
-      {providers[agent.pendingProvider]} {agent.pending === active?.id ? "is working…" : "is working in another chat…"}
+      {providers[agent.pending.provider]} {agent.pending.id === active?.id ? "is working…" : "is working in another chat…"}
       <Button variant="secondary" size="sm" onClick={agent.stop}>Stop</Button>
     </div>}
     {failure && active && !agent.pending && <div className="chat-failure" role="alert">{failure.message}
@@ -294,8 +294,8 @@ export function CommentsPanel({ conversation, details, agent, chat, room, userId
             <Button variant="ghost" size="lg" onClick={() => onSelect(null)}><IconArrowLeft aria-hidden />All comments</Button>}
           <div className="flex items-center gap-1">
             {currentDetail && mayDeleteThread(currentDetail.messages, viewer, owner) && <Button variant="ghost" size="icon-lg" aria-label={`Delete ${chat ? "chat" : "comment"} #${active.number}`}
-              title={chat ? "Delete chat" : "Delete comment"} disabled={busy || !online || agent.pending === active.id} onClick={() => void deleteThread(active, currentDetail)}><IconTrash aria-hidden /></Button>}
-            <Button variant="secondary" size="lg" disabled={busy || !online || agent.pending === active.id} onClick={() => void resolve(active)}>
+              title={chat ? "Delete chat" : "Delete comment"} disabled={busy || !online || agent.pending?.id === active.id} onClick={() => void deleteThread(active, currentDetail)}><IconTrash aria-hidden /></Button>}
+            <Button variant="secondary" size="lg" disabled={busy || !online || agent.pending?.id === active.id} onClick={() => void resolve(active)}>
               {active.resolvedAt ? <IconRefresh aria-hidden /> : <IconCheck aria-hidden />}{active.resolvedAt ? "Reopen" : "Resolve"}
             </Button>
           </div>
@@ -309,7 +309,7 @@ export function CommentsPanel({ conversation, details, agent, chat, room, userId
               <div className="comment-message-body">
                 <div className="comment-author"><strong>{message.author.name}</strong><time dateTime={new Date(message.createdAt).toISOString()} title={new Date(message.createdAt).toLocaleString()}>{timeAgo(message.createdAt)}</time>
                   {index > 0 && mayDeleteMessage(message.author, viewer, owner) && <Button variant="ghost" size="icon-sm" className="comment-message-delete" aria-label={`Delete reply by ${message.author.name}`}
-                    title="Delete reply" disabled={busy || !online || agent.pending === active.id} onClick={() => void deleteReply(active, message.id)}><IconTrash aria-hidden /></Button>}
+                    title="Delete reply" disabled={busy || !online || agent.pending?.id === active.id} onClick={() => void deleteReply(active, message.id)}><IconTrash aria-hidden /></Button>}
                 </div>
                 <p><MentionText body={message.body} mentions={message.mentions} userId={userId} /></p>
               {chat && inspection && message === currentDetail.messages.at(-1) && message.author.agent && <>
