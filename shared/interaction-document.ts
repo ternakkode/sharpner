@@ -1,3 +1,4 @@
+import { flowInputScript } from "./flow-inputs";
 import { frameDocument, type DesignSystem } from "./types";
 import { escapeHtml } from "./specimens";
 
@@ -63,7 +64,7 @@ function interactionBridge(token: string) {
  * Playback uses the normal renderer, with a policy and bridge parsed before every authored byte.
  * Resource display remains network-capable; this is not an offline or total-network-isolation mode.
  */
-export function interactionDocument(html: string, options: { base: string; token: string; design: DesignSystem }): string {
+export function interactionDocument(html: string, options: { base: string; token: string; design: DesignSystem; flowInputs?: string }): string {
   const base = new URL(options.base);
   if (base.protocol !== "https:" && base.protocol !== "http:") throw new Error("Playback requires an HTTP(S) asset origin");
   const origin = base.origin;
@@ -81,5 +82,6 @@ export function interactionDocument(html: string, options: { base: string; token
   // select another asset origin. An additional authored CSP can tighten, never relax, this policy.
   // Leave the implicit head open: the normal document's html/body attributes are still parsed.
   const prefix = `<!doctype html><base href="${escapeHtml(origin + "/")}" target="_self"><meta http-equiv="Content-Security-Policy" content="${escapeHtml(policy)}"><script data-sharpner-playback-bridge>(${interactionBridge.toString()})(${token})</script>`;
-  return prefix + frameDocument(html, { design: options.design });
+  const inputs = options.flowInputs === undefined ? "" : flowInputScript(options.token, options.flowInputs);
+  return prefix + inputs + frameDocument(html, { design: options.design });
 }

@@ -100,5 +100,56 @@ bounded overview hydration policy and a faithful local bitmap handoff. Selective
 playback provides an explicit, small active set without changing fast raster
 opening or promising that all 300 overview frames become live.
 
-Named scenarios, cooperative state restoration and bounded automatic motion are
-possible next steps; they are not implemented by playback.
+## Prototype flow
+
+In a local member file, open **File menu → Prototype flow**. Name the flow, choose
+a start frame and add labeled transitions between frames on any page. **Save flow**
+stores one definition in the file. **Play** starts at the saved start frame.
+Each action button below the frame follows one transition. Branches and loops
+are allowed. For example, connect List to Detail with Open, Detail to Error with
+Fail and Error to Detail with Retry. Back follows the actual history, so Back
+after Retry returns to Error. Reset clears history and inputs and starts again.
+
+Flow playback uses one InteractionFrame at a time with the same sandbox,
+readiness checks and navigation policy as Interact. Transitions are player
+buttons. No authored message, URL or code defines an action. A visit starts a
+new document and restores native text and search fields, text areas, checkboxes,
+radio buttons and single selects on load when their order and identity match.
+Only input and change events from the member trigger snapshots. Keep sample data
+short. Snapshots cover the first 100 controls, up to 2,048 characters per value
+and 16,384 serialized characters per frame. Scripts start fresh. The browser
+discards the snapshots on Reset, Stop, leaving the flow, hiding the tab, losing
+the room connection or a change to any referenced frame. Review changed frames
+and choose **Use latest revisions** or replace missing frames before saving again.
+
+### Read contract for export
+
+Read `FileRoom.flow(): Flow | null` in the same synchronous room read as the
+frame metadata. The local member route `GET /api/files/:id/flow` returns the
+same JSON. A file with no saved flow returns `null`. A saved flow looks like this.
+
+```json
+{
+  "revision": 1,
+  "name": "Issue triage",
+  "start": { "id": "list", "rev": 3 },
+  "transitions": [
+    { "from": { "id": "list", "rev": 3 }, "label": "Open", "to": { "id": "detail", "rev": 2 } }
+  ]
+}
+```
+
+All fields are required. The order of transitions sets button order within a
+frame. Use `staleFrames(flow, nodesById)` from `shared/flow.ts` against the
+same file snapshot. Report missing, non-frame or mismatched revisions as stale.
+Reads preserve the saved references even after deletion. If collecting data
+across asynchronous calls, recheck both the flow revision and frame revisions
+before exporting. Export labels as plain text. Inputs and history are never saved.
+
+`PUT` takes the same shape with the last read revision (zero for a new flow).
+FileRoom checks that revision and every referenced frame revision atomically,
+then increments the flow revision. Reopen the dialog to see another session's
+changes. Invalid definitions return 400, disallowed access 403, missing files
+404 and stale writes 409. Names have up to 80 characters and each of 1–32
+transitions has a label of up to 48 characters, unique for its source frame.
+View links have no flow route or controls.
