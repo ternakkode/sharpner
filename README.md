@@ -75,6 +75,16 @@ target sources and relevant design system context to the chosen provider.
 Changes apply automatically. **Stop** cancels a pending turn. A saved message
 stays in history even if you stop the agent. Use **Retry** after a failed turn.
 
+Open **Version history** in the local file menu to compare and undo a whole Chat
+turn. Each file keeps its last 20 design changes. If the two snapshots and their
+design system dependencies exceed 1 MiB, Chat rejects the turn. Try a smaller edit.
+Previews use saved sources, so external images and fonts can change.
+
+Restoring puts back the previous sources and removes frames created in that turn.
+It preserves conversations and both previews. There is no redo. Later changes to
+the designs, their dependents or the design system can block a restore. A new
+frame with a pin, approval or explicit cover selection stays protected.
+
 Chat runs on local HTTP at `127.0.0.1` or `localhost` with `pnpm start` or
 `pnpm dev`. Keep that port private. A remote deployment retains Comments.
 View links show the designs without chats.

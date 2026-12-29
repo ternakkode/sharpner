@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
-import { IconCheck as Check, IconChevronDown as ChevronDown, IconFileText as FileText, IconLayoutGrid, IconLink as Link2, IconPencil as Pencil, IconSparkles, IconComponents, IconKeyboard, IconMessageCircle, IconPlayerPlay, IconEye, IconEyeOff, IconSearch } from "@tabler/icons-react";
+import { IconCheck as Check, IconChevronDown as ChevronDown, IconFileText as FileText, IconLayoutGrid, IconLink as Link2, IconPencil as Pencil, IconSparkles, IconComponents, IconKeyboard, IconMessageCircle, IconPlayerPlay, IconEye, IconEyeOff, IconSearch, IconHistory } from "@tabler/icons-react";
 import { api, localChat, HttpError, type FileInfo, type User, type Workspace } from "./api";
 import { Avatar } from "./Avatar";
+import { VersionHistory } from "./VersionHistory";
 import { CommentsPanel } from "./Comments";
 import { ApprovalButton, DesignDates } from "./Approval";
 import type { CanvasNode, CommentAnchor, CommentThread, Page } from "../shared/types";
@@ -123,7 +124,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
   const [draftComment, setDraftComment] = useState<CommentAnchor | null>(null);
   const [commentFocus, setCommentFocus] = useState<{ id: string; request: number } | null>(null);
-  const [dialog, setDialog] = useState<"help" | null>(null);
+  const [dialog, setDialog] = useState<"help" | "versions" | null>(null);
   // Hide UI clears the notches, toolbars and comments column off the canvas. Starting or opening a comment brings them back.
   const [uiHidden, setUiHidden] = useState(false);
   useEffect(() => { if (commentMode || draftComment || activeCommentId) setUiHidden(false); }, [commentMode, draftComment, activeCommentId]);
@@ -331,6 +332,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
               <DropdownMenuSeparator />
               {!readOnly && <>
                 <DropdownMenuItem onSelect={() => { pendingFileAction.current = () => void renameFile(); }}><Pencil aria-hidden />Rename file…</DropdownMenuItem>
+                {chat && <DropdownMenuItem onSelect={() => { pendingFileAction.current = () => setDialog("versions"); }}><IconHistory aria-hidden />Version history</DropdownMenuItem>}
                 <DropdownMenuSeparator />
               </>}
               <DropdownMenuCheckboxItem checked={!hideComponents} onSelect={(event) => event.preventDefault()} onCheckedChange={(show) => {
@@ -404,6 +406,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
           </DockPanel>
         </nav>
       </div>}
+      {chat && <VersionHistory fileId={file.id} open={dialog === "versions"} onClose={() => setDialog(null)} />}
       <ResponsiveDialog title="Canvas controls" open={dialog === "help"} onOpenChange={(next) => setDialog(next ? "help" : null)}>
         <div className="canvas-help">
           <div className="touch-help">

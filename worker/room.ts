@@ -16,6 +16,7 @@ import { familySpecimens, parseExamples, specimenLegend, specimenThemes, specime
 import { viewerMessage } from "./viewer-message";
 import { ViewerAccess } from "./viewer-access";
 import { PRESENCE_GRACE_MS, PRESENCE_SILENT_MS } from "../shared/presence";
+import { VersionHistory, VERSION_SCHEMA } from "./versions";
 import { Comments, COMMENT_SCHEMA } from "./comments";
 import { DELETE_COMMENT_DENIED, mayDeleteMessage, mayDeleteThread } from "../shared/comments";
 import { approvable, type Approval } from "../shared/approvals";
@@ -38,6 +39,7 @@ type Attachment = {
   shareToken?: string;
 };
 const VIEWER: Actor = { id: "link-viewer", name: "Viewer", avatar: null };
+type RestoreVersion = { restoreId: string };
 type NodeRow = Omit<CanvasNode, "thumbnails" | "specimen" | "examples"> & { thumbnails: string; specimen: string | null; examples: string | null };
 type BrowserTab = Awaited<ReturnType<Awaited<ReturnType<typeof puppeteer.launch>>["newPage"]>>;
 /** What one automatic turn did; see FileRoom.renderThumbnails. */
@@ -364,6 +366,7 @@ const MIGRATIONS = [
     if (!columns.has("changed_at")) sql.exec(`ALTER TABLE nodes ADD COLUMN changed_at INTEGER`);
     sql.exec(`CREATE TABLE IF NOT EXISTS approvals (node_id TEXT PRIMARY KEY, data TEXT NOT NULL)`);
   },
+  VERSION_SCHEMA,
 ];
 
 /** Files whose every preview the owner asked to redraw once on 4 Nov 2026: tupredices, fraxnet, fraxramp, sharpner. */
@@ -390,6 +393,7 @@ export const fileUrl = (key: string) => `/a/${key}`;
  */
 export class FileRoom extends DurableObject<Env> {
   private sql = this.ctx.storage.sql;
+  private versions = new VersionHistory(this.sql);
   private commentStore = new Comments(this.sql);
   private touchedAt = 0;
   private viewerAccess = new ViewerAccess();
@@ -678,10 +682,20 @@ export class FileRoom extends DurableObject<Env> {
     return (this.library = { fileId: libraryId, name: row.name, design, catalog });
   }
 
+  listVersions() { return this.versions.list(); }
+
+  comparison(id: string) {
+    const saved = this.versions.get(id);
+
+    return saved && { before: saved.before, after: saved.after };
+  }
+
   // ---- writes ------------------------------------------------------------
 
   /** Applies ops atomically (all or nothing), then broadcasts the resulting state. */
-  async apply(fileId: string, origin: string, ops: Op[], by: Actor, reply?: AgentReply): Promise<void> {
+  async apply(fileId: string, origin: string, ops: Op[], by: Actor, turn?: AgentReply | RestoreVersion): Promise<void> {
+    const reply = turn && "threadId" in turn ? turn : undefined;
+
     // Dependency traversal below needs inherited components too, including after hibernation.
     await this.libraryInfo();
     this.setMeta("fileId", fileId);
@@ -698,7 +712,17 @@ export class FileRoom extends DurableObject<Env> {
     const catalogChanged = ops.some((op) => op.t === "brand.set" || op.t === "page.put" || op.t === "page.del" || op.t === "node.del" || op.t === "node.put" && op.node.pageId !== undefined);
 
     let answered: CommentDetail | undefined;
+
     this.ctx.storage.transactionSync(() => {
+      const input = {
+        room: this,
+        design: () => mergeDesignSystems(this.library?.design, this.ownDesignSystem()),
+        designRev: () => this.meta("designRev"),
+      };
+      const restore = turn && "restoreId" in turn ? this.versions.restore(input, turn.restoreId) : undefined;
+
+      if (restore) ops = restore.ops;
+
       if (reply) {
         const current = new Map(this.nodes(reply.targets.map(t => t.id)).map(n => [n.id, n]));
         for (const { id, rev } of reply.targets) {
@@ -710,6 +734,9 @@ export class FileRoom extends DurableObject<Env> {
         answered = this.commentStore.reply(reply.threadId, reply.summary, by, [], reply);
         if (!ops.length) return;
       }
+
+      const save = reply && this.versions.capture(input, ops, by.name);
+
       for (const op of ops) {
         switch (op.t) {
           case "page.put": {
@@ -783,6 +810,10 @@ export class FileRoom extends DurableObject<Env> {
         const node = this.node(coverNodeId);
         if (!node || (node.kind !== "frame" && node.kind !== "image")) this.setMeta("coverNodeId", "");
       }
+
+      restore?.check(touched.nodes);
+      save?.(touched.nodes);
+
       if (before) commentChanges = this.commentStore.reconcile(new Map(this.nodes().map((n) => [n.id, n])), new Set(this.pages().map((p) => p.id)), before);
     });
 
