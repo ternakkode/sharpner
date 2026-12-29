@@ -1,3 +1,4 @@
+import { LayoutDrafts, layoutRequest } from "./layouts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin, PreviewServer, ViteDevServer } from "vite";
 import { checkEdits, type CheckContext } from "./check-edits";
@@ -15,18 +16,20 @@ import { designPrompt, readEdits } from "./edits";
 export function localChat(): Plugin {
   const voice = voiceRelay();
   const running = new Set<string>();
+  const layouts = new LayoutDrafts();
 
   function install(server: PreviewServer | ViteDevServer) {
     server.middlewares.use((req, res, next) => {
       if (
         req.url !== "/api/agent/chat" &&
+        req.url !== "/api/agent/layouts" &&
         req.url !== "/api/agent/review" &&
         req.url !== "/api/agent/mobbin" &&
         req.url !== "/api/agent/voice"
       )
         return next();
 
-      void handle(req, res, running, voice);
+      void handle(req, res, running, voice, layouts);
     });
   }
 
@@ -59,6 +62,7 @@ async function handle(
   res: ServerResponse,
   running: Set<string>,
   voice: ReturnType<typeof voiceRelay>,
+  layouts: LayoutDrafts,
 ) {
   res.setHeader("Content-Type", "application/json");
   res.setHeader("Cache-Control", "no-store");
@@ -91,49 +95,91 @@ async function handle(
       return;
     }
 
-    const request = readRequest(req, json);
-    const { fileId } = request;
-    const key = "threadId" in request ? request.threadId : crypto.randomUUID();
+    const input = readRequest(req, json);
 
-    if (outsideEditor(req, request)) {
+    if (outsideEditor(req, input)) {
       res.writeHead(403).end(JSON.stringify({ error: "Inspect requires the local file editor." }));
 
       return;
     }
 
-    const url = `http://127.0.0.1:${req.socket.localPort}/api/files/${fileId}/local-agent`;
-
-    if (running.has(key)) throw new Error("This chat is busy. Wait for the current reply.");
-
-    if (running.size >= 4) throw new Error("All agents are busy. Try again shortly.");
-
-    running.add(key);
-
-    try {
-      if ("target" in request) {
-        const { pageId, target } = request;
-        const source = await worker<ReviewSource>(
-          url,
-          { action: "review", pageId, target },
-          signal,
-        );
-
-        res.end(JSON.stringify(await reviewFrame(source, signal)));
-
-        return;
-      }
-
-      res.end(JSON.stringify(await chatTurn(url, request, signal)));
-    } finally {
-      running.delete(key);
-    }
+    res.end(JSON.stringify(await respond(req, input, running, layouts, signal)));
   } catch (error) {
-    if (!res.destroyed)
-      res
-        .writeHead(400)
-        .end(
-          JSON.stringify({ error: errorMessage(error instanceof Error ? error : null, signal) }),
-        );
+    if (!res.destroyed) {
+      const message = errorMessage(error instanceof Error ? error : null, signal);
+
+      res.writeHead(400).end(JSON.stringify({ error: message }));
+    }
+  }
+}
+
+async function respond(
+  req: IncomingMessage,
+  input: ReturnType<typeof readRequest>,
+  running: Set<string>,
+  layouts: LayoutDrafts,
+  signal: AbortSignal,
+) {
+  if (input.action === "cancel") {
+    layouts.take(input.fileId, input.id);
+
+    return {};
+  }
+
+  const { request, checked } =
+    input.action === "choose"
+      ? layouts.choose(input.fileId, input.id, input.index)
+      : { request: input, checked: undefined };
+
+  const { fileId } = request;
+  const key = "threadId" in request ? request.threadId : crypto.randomUUID();
+
+  const url = `http://127.0.0.1:${req.socket.localPort}/api/files/${fileId}/local-agent`;
+
+  if (running.has(key)) throw new Error("This chat is busy. Wait for the current reply.");
+
+  if (running.size >= 4) throw new Error("All agents are busy. Try again shortly.");
+
+  running.add(key);
+
+  try {
+    if ("target" in request) {
+      const { pageId, target } = request;
+      const source = await worker<ReviewSource>(url, { action: "review", pageId, target }, signal);
+
+      return await reviewFrame(source, signal);
+    }
+
+    if (input.action === "explore" || checked) {
+      const { targets, referenceIds, pageId, threadId, revision, provider } = request;
+      const turn = { targets, pageId, threadId, revision, provider };
+      const context = await worker<CheckContext>(
+        url,
+        { action: "read", ...turn, referenceIds },
+        signal,
+      );
+
+      if (!checked) return await layouts.explore(request, context, signal);
+
+      const answer = checked(context);
+
+      signal.throwIfAborted();
+      const result = await worker<{ created: string[] }>(
+        url,
+        { action: "apply", ...turn, ...answer, contextRevision: context.contextRevision },
+        signal,
+      );
+
+      return { ...result, summary: answer.summary };
+    }
+
+    if (input.action !== "chat") throw new Error("Invalid chat request.");
+
+    const { action: _action, ...chat } = input;
+
+    return await chatTurn(url, chat, signal);
+  } finally {
+    running.delete(key);
   }
 }
 
@@ -234,10 +280,22 @@ function readRequest(req: IncomingMessage, json: string) {
     const review = reviewRequest.safeParse(JSON.parse(json));
     if (!review.success) throw new Error("Invalid frame review.");
 
-    return review.data;
+    return { ...review.data, action: "review" as const };
   }
 
-  const input = chatRequest.safeParse(JSON.parse(json));
+  const value = JSON.parse(json);
+
+  if (req.url === "/api/agent/layouts") {
+    const input = layoutRequest.safeParse(value);
+    if (!input.success) throw new Error("Invalid layout request.");
+
+    if (!localFilePage(req.headers.origin!, req.headers.referer, input.data.fileId))
+      throw new Error("Open this file in local Chat.");
+
+    return input.data;
+  }
+
+  const input = chatRequest.safeParse(value);
   if (!input.success) throw new Error("Invalid chat request.");
 
   const { referenceIds, fileId } = input.data;
@@ -245,5 +303,5 @@ function readRequest(req: IncomingMessage, json: string) {
   if (referenceIds?.length && !localFilePage(req.headers.origin!, req.headers.referer, fileId))
     throw new Error("Open this file in local Chat.");
 
-  return input.data;
+  return { ...input.data, action: "chat" as const };
 }

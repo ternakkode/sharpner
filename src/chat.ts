@@ -1,3 +1,5 @@
+import { exploreLayouts, type Review } from "./ExploreLayouts";
+import type { Layout } from "../shared/layout-exploration";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "./toast";
 import { providers, hasSource, maxTargets, type Provider, type Target } from "../shared/agent";
@@ -19,6 +21,7 @@ export type ChatContext = {
 };
 
 type Scope = {
+  explore?: boolean;
   state?: FrameState;
   element?: ElementTarget;
   label: string;
@@ -30,12 +33,32 @@ export function chatScope(
   context: ChatContext,
   anchor?: CommentAnchor,
   pick?: Picked,
+  explore = false,
 ): Scope {
   const { page, selection } = context;
 
   if (context.inspect) return inspectScope(room, context, context.inspect.session, pick);
 
   const selected = anchoredSelection(room, selection, anchor);
+
+  if (explore) return layoutScope(selected, !!anchor?.nodeId && selected.length === 0);
+
+  return ordinaryScope(room, page, selected);
+}
+
+function layoutScope(selected: CanvasNode[], missingPin: boolean): Scope {
+  const target = selected[0];
+  const invalid = selected.length > 1 || (target && target.kind !== "frame") || missingPin;
+
+  return {
+    explore: true,
+    label: target ? target.name : "New frame",
+    targets: !invalid && target ? [{ id: target.id, rev: target.rev }] : [],
+    error: invalid ? "Select one frame or clear the selection." : null,
+  };
+}
+
+function ordinaryScope(room: Room, page: Page, selected: CanvasNode[]): Scope {
   const targets = editableNodes(room.pageNodes(page.id), selected);
   const label =
     selected.length === 1
@@ -112,18 +135,30 @@ function editableNodes(pageNodes: CanvasNode[], selected: CanvasNode[]) {
 }
 
 type Attempt = { id: string; revision: number };
-type Failure = Attempt & { message: string; stateScope?: Scope; element?: ElementTarget };
+type Failure = Attempt & {
+  message: string;
+  explore?: boolean;
+  stateScope?: Scope;
+  element?: ElementTarget;
+};
 
 type ChatResult = {
   created: string[];
   summary: string;
   imagesSkipped?: boolean;
+  layout?: Layout;
   screenshot?: string;
   draft?: object;
 };
-type CheckResult = Attempt & { stateId?: string } & Pick<ChatResult, "screenshot" | "draft">;
+type CheckResult = Attempt & { stateId?: string } & Pick<
+    ChatResult,
+    "screenshot" | "draft" | "layout"
+  >;
 
 export type Chat = {
+  exploring: boolean;
+  toggleExplore: () => void;
+  review: Review | null;
   inspection: CheckResult | null;
   included: string[];
   include: (ids: string[]) => void;
@@ -154,6 +189,9 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
   const [provider, setProvider] = useState<Provider>(() =>
     context && localStorage.getItem("sharpner:provider") === "claude" ? "claude" : "codex",
   );
+  const [exploreDraft, setExploreDraft] = useState<string | null>(null);
+  const exploring = !context?.inspect && exploreDraft === draft;
+  const [review, setReview] = useState<Review | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [inspection, setInspection] = useState<CheckResult | null>(null);
@@ -162,6 +200,20 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
 
   current.current = context;
   useEffect(() => () => request.current?.abort(), []);
+
+  function recordResult({ id, revision }: Attempt, scope: Scope, result: ChatResult) {
+    setInspection({
+      id,
+      revision: revision + 1,
+      layout: result.layout,
+      stateId: scope.state ? result.created[0] : undefined,
+      screenshot: result.screenshot,
+      draft: result.draft,
+    });
+
+    if (result.imagesSkipped)
+      toast(`${providers[provider]} accepts text only. Screenshots were skipped.`);
+  }
 
   const run = async ({ id, revision }: Attempt, scope: Scope, voice?: AbortSignal) => {
     if (!context || request.current || scope.error) return;
@@ -175,40 +227,37 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
 
     if (!scope.state) setReferences({ draft: id, ids: included });
 
+    setExploreDraft(scope.explore ? id : null);
     setPending(id);
     setFailure(null);
     const { fileId, page } = context;
 
     try {
-      const result = await api<ChatResult>("/agent/chat", {
-        method: "POST",
-        signal,
-        json: {
-          fileId,
-          pageId: page.id,
-          threadId: id,
-          revision,
-          targets: scope.targets,
-          provider,
-          referenceIds,
-          element: scope.element,
-          state: scope.state,
-        },
-      });
+      const json = {
+        fileId,
+        pageId: page.id,
+        threadId: id,
+        revision,
+        targets: scope.targets,
+        provider,
+        referenceIds,
+      };
+      const result: ChatResult | null = scope.explore
+        ? await exploreLayouts(json, signal, setReview)
+        : await api<ChatResult>("/agent/chat", {
+            method: "POST",
+            signal,
+            json: { ...json, element: scope.element, state: scope.state },
+          });
 
+      setExploreDraft(null);
       signal.throwIfAborted();
-      setInspection({
-        id,
-        revision: revision + 1,
-        stateId: scope.state ? result.created[0] : undefined,
-        screenshot: result.screenshot,
-        draft: result.draft,
-      });
+
+      if (!result) return;
+
+      recordResult({ id, revision }, scope, result);
 
       if (referenceIds) setReferences({ draft: id, ids: [] });
-
-      if (result.imagesSkipped)
-        toast(`${providers[provider]} accepts text only. Screenshots were skipped.`);
 
       focusCreated(current.current, page.id, result.created);
 
@@ -217,7 +266,8 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
       setFailure({
         id,
         revision,
-        stateScope: scope.state ? scope : undefined,
+        explore: scope.explore,
+        stateScope: stateRetry(scope),
         element: scope.element,
         message: signal.aborted ? "Stopped." : (e as Error).message,
       });
@@ -228,6 +278,9 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
   };
 
   return {
+    exploring,
+    toggleExplore: () => setExploreDraft(exploring ? null : draft),
+    review,
     provider,
     included,
     include: (ids) => setReferences({ draft, ids }),
@@ -241,4 +294,8 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
     run,
     stop: () => request.current?.abort(),
   };
+}
+
+function stateRetry(scope: Scope) {
+  return scope.state ? scope : undefined;
 }

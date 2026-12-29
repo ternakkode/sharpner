@@ -280,7 +280,7 @@ function record(
     report.screenshot = draft.screenshot ?? report.screenshot;
 }
 
-function findingsFor(
+export function findingsFor(
   context: RuleContext,
   inspection: Inspection,
   item: Item,

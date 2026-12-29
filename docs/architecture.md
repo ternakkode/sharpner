@@ -288,6 +288,29 @@ fallback when isolated realtime cannot start. Both paths use the typed Chat
 submission flow. Playback uses browser speech synthesis after FileRoom accepts
 the reply, including a failed visual check when the draft was held back.
 
+### Explore layouts
+
+`src/ExploreLayouts.tsx` posts to the same local middleware at
+`/api/agent/layouts`. Every action also requires a matching file page.
+`explore` carries a Chat request with zero or one frame target. The agent
+receives the same context and selected references once. It returns two or three
+complete sources with distinct layout names and tradeoffs. New frames share
+one viewport. Existing frames retain their identity and viewport.
+
+`tools/agent/layouts.ts` renders the options and any original together in the
+offline Chromium sandbox. It compares visible words without regard to order,
+checks for distinct container structures and screenshots, and applies the same
+visual regression rules as Chat. These checks cannot prove semantic equivalence.
+Unusable sets fail before selection without an automatic repair. Only static
+JPEG previews and descriptive metadata reach the browser.
+
+The local process holds up to eight sets for ten minutes. A file ID and a
+random single-use ID identify a set. `cancel` discards it. `choose` also
+takes a zero-based index. It reads the original turn again, checks for changed
+references and context, then submits only the stored answer to the ordinary
+revision-checked FileRoom write and version capture. The member saves any
+layout preference separately in Memory.
+
 ### File memory
 
 Local Chat stores explicit rules in the file's SQLite metadata. Opening Memory

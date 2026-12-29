@@ -54,6 +54,7 @@ const element = z.strictObject({
 
 export type ElementTarget = z.infer<typeof element>;
 export type ElementPatch = z.infer<typeof elementPatch>;
+export const layoutTurn = request.omit({ state: true });
 export const chatSelection = request.pick({ pageId: true, targets: true });
 export const chatRequest = request
   .extend({ element: element.optional() })
