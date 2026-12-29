@@ -1,10 +1,9 @@
 import { maxImageLength, maxImageSide } from "../../shared/references";
 
+export const imageTypes = ["image/png", "image/jpeg", "image/webp"];
+
 export async function screenshot(file: File): Promise<string> {
-  if (
-    !["image/png", "image/jpeg", "image/webp"].includes(file.type) ||
-    file.size > 10 * 1024 * 1024
-  )
+  if (!imageTypes.includes(file.type) || file.size > 10 * 1024 * 1024)
     throw new Error("Choose a PNG, JPEG or WebP up to 10 MB.");
 
   const bitmap = await createImageBitmap(file).catch(() => {

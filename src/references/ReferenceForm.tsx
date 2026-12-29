@@ -3,9 +3,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
-import { aspects, maxNotes, type Reference } from "../../shared/references";
+import { aspects, maxLink, maxNotes, type Reference } from "../../shared/references";
 import { api } from "../api";
-import { screenshot } from "./screenshot";
+import { imageTypes, screenshot } from "./screenshot";
 
 type Props = { path: string; link: string; saved: (item: Reference) => void; cancel: () => void };
 
@@ -65,7 +65,7 @@ export function ReferenceForm({ path, link, saved, cancel }: Props): ReactElemen
           Upload or paste a screenshot
           <Input
             type="file"
-            accept="image/png,image/jpeg,image/webp"
+            accept={imageTypes.join(",")}
             disabled={busy}
             onChange={(e) => {
               const file = e.target.files?.[0];
@@ -111,7 +111,7 @@ function ReferenceDetails({ link }: Pick<Props, "link">) {
           name="link"
           defaultValue={link}
           placeholder="https://…"
-          maxLength={2048}
+          maxLength={maxLink}
         />
       </label>
       <label className="grid gap-1">

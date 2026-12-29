@@ -2,7 +2,7 @@ import { useState, type ReactElement } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
-import type { ScreenLink } from "../../shared/references";
+import { maxQuery, type ScreenLink } from "../../shared/references";
 import { api } from "../api";
 
 type Props = { fileId: string; add: (link: string) => void };
@@ -49,7 +49,7 @@ export function Mobbin({ fileId, add }: Props): ReactElement {
         <Input
           aria-label="Screen to find"
           placeholder="Issue list with a details pane"
-          maxLength={500}
+          maxLength={maxQuery}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />

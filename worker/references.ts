@@ -6,6 +6,7 @@ import {
   localFilePage,
   maxImageLength,
   maxImageSide,
+  maxLink,
   maxNotes,
   type Reference,
 } from "../shared/references";
@@ -18,7 +19,7 @@ const maxPerFile = 16;
 const link = z
   .string()
   .trim()
-  .max(2048)
+  .max(maxLink)
   .refine((value) => {
     if (!value) return true;
 
