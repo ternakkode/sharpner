@@ -1,3 +1,4 @@
+import type { Reference } from "./references";
 import type { CanvasNode, DesignSystem } from "./types";
 
 export const providers = { codex: "Codex CLI", claude: "Claude Code" };
@@ -9,6 +10,7 @@ export type DesignSource = Target &
 export type ChatTurn = { threadId: string; revision: number; pageId: string };
 export type AgentReply = ChatTurn & { summary: string; targets: Target[] };
 export type SelectionContext = {
+  references?: Reference[];
   nodes: DesignSource[];
   design: DesignSystem;
   page: string;

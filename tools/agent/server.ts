@@ -1,8 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin, PreviewServer, ViteDevServer } from "vite";
 import type { SelectionContext } from "../../shared/agent";
+import { localFilePage } from "../../shared/references";
 import { chatRequest, localRequest } from "../../shared/chat-schema";
 import type { z } from "zod";
+import { mobbin } from "./mobbin";
 import { askAgent } from "./acp";
 import { designPrompt, readEdits } from "./edits";
 
@@ -11,7 +13,7 @@ export function localChat(): Plugin {
 
   function install(server: PreviewServer | ViteDevServer) {
     server.middlewares.use((req, res, next) => {
-      if (req.url !== "/api/agent/chat") return next();
+      if (req.url !== "/api/agent/chat" && req.url !== "/api/agent/mobbin") return next();
 
       void handle(req, res, running);
     });
@@ -57,20 +59,15 @@ async function handle(req: IncomingMessage, res: ServerResponse, running: Set<st
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]);
 
   try {
-    let json = "";
+    const json = await readBody(req);
 
-    req.setEncoding("utf8");
+    if (req.url === "/api/agent/mobbin") {
+      res.end(JSON.stringify(await mobbin(req, json, signal)));
 
-    for await (const chunk of req) {
-      json += chunk;
-
-      if (json.length > 16_384) throw new Error("Chat request too large.");
+      return;
     }
 
-    const input = chatRequest.safeParse(JSON.parse(json));
-    if (!input.success) throw new Error("Invalid chat request.");
-
-    const { fileId, targets, ...turn } = input.data;
+    const { fileId, targets, referenceIds, ...turn } = readChat(req, json);
     const url = `http://127.0.0.1:${req.socket.localPort}/api/files/${fileId}/local-agent`;
 
     if (running.has(turn.threadId))
@@ -83,16 +80,25 @@ async function handle(req: IncomingMessage, res: ServerResponse, running: Set<st
     try {
       const context = await worker<SelectionContext>(
         url,
-        { action: "read", ...turn, targets },
+        { action: "read", ...turn, targets, referenceIds },
         signal,
       );
-      const text = await askAgent(turn.provider, designPrompt(context), signal);
+      const { text, imagesSkipped } = await askAgent(
+        turn.provider,
+        designPrompt(context),
+        signal,
+        context.references,
+      );
       const answer = readEdits(context, text);
 
       signal.throwIfAborted();
-      const result = await worker(url, { action: "apply", ...turn, targets, ...answer }, signal);
+      const result = await worker<{ created: string[] }>(
+        url,
+        { action: "apply", ...turn, targets, ...answer },
+        signal,
+      );
 
-      res.end(JSON.stringify(result));
+      res.end(JSON.stringify({ ...result, imagesSkipped }));
     } finally {
       running.delete(turn.threadId);
     }
@@ -124,4 +130,30 @@ async function worker<T>(
   if (!response.ok) throw new Error(result.error ?? "Couldn’t open this design.");
 
   return result;
+}
+
+async function readBody(req: IncomingMessage) {
+  let json = "";
+
+  req.setEncoding("utf8");
+
+  for await (const chunk of req) {
+    json += chunk;
+
+    if (json.length > 16_384) throw new Error("Chat request too large.");
+  }
+
+  return json;
+}
+
+function readChat(req: IncomingMessage, json: string) {
+  const input = chatRequest.safeParse(JSON.parse(json));
+  if (!input.success) throw new Error("Invalid chat request.");
+
+  const { referenceIds, fileId } = input.data;
+
+  if (referenceIds?.length && !localFilePage(req.headers.origin!, req.headers.referer, fileId))
+    throw new Error("Open this file in local Chat.");
+
+  return input.data;
 }

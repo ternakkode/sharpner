@@ -5,6 +5,7 @@ import { scopeDesign } from "../shared/component-scope";
 import type { Op } from "../shared/types";
 import { fileFor, room } from "./data";
 import { MEMBER } from "./member";
+import { selectedReferences } from "./references";
 
 export const localAgent = new Hono<{ Bindings: Env }>();
 
@@ -111,5 +112,14 @@ localAgent.post("/files/:id/local-agent", async (c) => {
     .map((m) => ({ author: m.author.agent ? "agent" : "member", body: m.body }));
   const pin = thread.anchor.unpinned ? undefined : { x: thread.anchor.x, y: thread.anchor.y };
 
-  return c.json({ nodes, design, messages, page: page.name, pin } satisfies SelectionContext);
+  const references = await selectedReferences(c.env.DB, file.id, body.referenceIds);
+
+  return c.json({
+    nodes,
+    design,
+    messages,
+    page: page.name,
+    pin,
+    references,
+  } satisfies SelectionContext);
 });

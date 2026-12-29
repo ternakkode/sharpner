@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { hasSource, maxTargets, type Provider, type Target } from "../shared/agent";
+import { toast } from "./toast";
+import { providers, hasSource, maxTargets, type Provider, type Target } from "../shared/agent";
 import { childrenOf } from "../shared/layout";
 import type { CanvasNode, CommentAnchor, Page } from "../shared/types";
 import { api } from "./api";
@@ -58,6 +59,8 @@ type Attempt = { id: string; revision: number };
 type Failure = Attempt & { message: string };
 
 type Chat = {
+  included: string[];
+  include: (ids: string[]) => void;
   provider: Provider;
   pending: string | null;
   failure: Failure | null;
@@ -65,7 +68,12 @@ type Chat = {
   run: (thread: Attempt, scope: Scope) => Promise<void>;
   stop: () => void;
 };
-export function useChat(context?: ChatContext): Chat {
+export function useChat(context: ChatContext | undefined, draft: string): Chat {
+  const [references, setReferences] = useState<{ draft: string; ids: string[] }>({
+    draft,
+    ids: [],
+  });
+  const included = references.draft === draft ? references.ids : [];
   const [provider, setProvider] = useState<Provider>(() =>
     localStorage.getItem("sharpner:provider") === "claude" ? "claude" : "codex",
   );
@@ -83,16 +91,30 @@ export function useChat(context?: ChatContext): Chat {
     const controller = new AbortController();
 
     request.current = controller;
+    setReferences({ draft: id, ids: included });
     setPending(id);
     setFailure(null);
     const { fileId, page } = context;
 
     try {
-      const result = await api<{ created: string[] }>("/agent/chat", {
+      const result = await api<{ created: string[]; imagesSkipped?: boolean }>("/agent/chat", {
         method: "POST",
         signal: controller.signal,
-        json: { fileId, pageId: page.id, threadId: id, revision, targets: scope.targets, provider },
+        json: {
+          fileId,
+          pageId: page.id,
+          threadId: id,
+          revision,
+          targets: scope.targets,
+          provider,
+          referenceIds: included,
+        },
       });
+
+      setReferences({ draft: id, ids: [] });
+
+      if (result.imagesSkipped)
+        toast(`${providers[provider]} accepts text only. Screenshots were skipped.`);
 
       if (
         result.created.length &&
@@ -115,6 +137,8 @@ export function useChat(context?: ChatContext): Chat {
 
   return {
     provider,
+    included,
+    include: (ids) => setReferences({ draft, ids }),
     pending,
     failure,
     choose: (next: Provider) => {

@@ -4,6 +4,7 @@ import { MEMBER, WORKSPACE_ID } from "./member";
 import { serveAsset, servePreviewBatch } from "./assets";
 import { createFile, fileFor, newShareToken, room, sharedFile, workspaceFiles, workspaceFor } from "./data";
 import { localAgent } from "./local-agent";
+import { references } from "./references";
 import { mcp } from "./mcp";
 import { hostToken } from "./render-host";
 import { newComment, commentReply, commentResolution } from "./comment-schema";
@@ -87,6 +88,7 @@ api.get("/workspaces/:id", async (c) => {
 // Files
 
 api.route("/", localAgent);
+api.route("/", references);
 
 api.post("/workspaces/:id/files", async (c) => {
   const workspace = await workspaceFor(c.env, c.get("user").id, c.req.param("id"));
