@@ -296,3 +296,63 @@ it("rejects viewers, unknown files, other origins and browser-supplied operation
   ).toBe(400);
   expect(room.node("a")?.source).toBe("A");
 });
+
+it("binds a state to its source revision, rejects late writes and unlinks on restore", async () => {
+  const { room, wake, apply, pageId, restore } = fixture();
+  const id = "issues";
+
+  await apply([{ t: "node.put", id, node: { pageId, source: "Issues", width: 390 } }]);
+
+  const anchor = { pageId, nodeId: null, x: 0, y: 0, unpinned: true };
+  const thread = room.createComment("file", anchor, "New state", human);
+  const turn = {
+    pageId,
+    targets: [{ id, rev: 1 }],
+    threadId: thread.id,
+    revision: thread.revision,
+    summary: "Done",
+    contextRevision: (await room.memory()).revision,
+    stateTurn: { state: "Loading" as const, designRev: (await room.designSystem()).designRev },
+  };
+  const node = { kind: "frame" as const, pageId, source: "Loading", width: 390 };
+  const ops = [{ t: "node.put" as const, id: "loading", node }];
+
+  await expect(
+    room.apply("file", origin, ops, agent, { ...turn, targets: [{ id, rev: 2 }] }),
+  ).rejects.toThrow("selection changed");
+  await expect(
+    room.apply("file", origin, ops, agent, {
+      ...turn,
+      stateTurn: { ...turn.stateTurn, designRev: "old" },
+    }),
+  ).rejects.toThrow("design system changed");
+  await expect(
+    room.apply("file", origin, [{ t: "node.put", id, node }], agent, turn),
+  ).rejects.toThrow("new frame");
+  expect(room.comment(thread.id).revision).toBe(thread.revision);
+  expect(room.node("loading")).toBeNull();
+
+  await room.apply("file", origin, ops, agent, turn);
+  const link = { originalId: id, originalRev: 1, frameId: "loading", state: "Loading" };
+
+  expect(wake().frameStates(id)).toEqual([link]);
+  expect(room.frameStates("loading")).toEqual([link]);
+  expect(room.node(id)).toMatchObject({ rev: 1, source: "Issues" });
+  expect(room.node("loading")?.source).toBe("Loading");
+
+  const next = room.createComment("file", anchor, "Duplicate", human);
+
+  await expect(
+    room.apply("file", origin, [{ ...ops[0], id: "duplicate" }], agent, {
+      ...turn,
+      threadId: next.id,
+      contextRevision: (await room.memory()).revision,
+    }),
+  ).rejects.toThrow("already exists");
+
+  await apply([{ t: "node.put", id, node: { source: "New issues" } }]);
+  expect(room.frameStates(id)).toEqual([link]);
+  expect((await restore(room.listVersions()[0]!.id)).status).toBe(200);
+  expect(room.frameStates(id)).toEqual([]);
+  expect(room.node(id)?.source).toBe("New issues");
+});

@@ -14,15 +14,15 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { providers, type Provider } from "../shared/agent";
 import { References } from "./references/References";
 import { MemoryControl } from "./Memory";
-import { chatScope, useChat, type Picked, type ChatContext } from "./chat";
+import { chatScope, type Chat, type Picked, type ChatContext } from "./chat";
 import { Voice, type VoiceTurn } from "./Voice";
 import { Textarea } from "@/components/ui/textarea";
 
 const Inspector = lazy(() => import("./Inspector"));
 
-export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft, onSelect, onNew, onClose, onCancelDraft }: {
+export function CommentsPanel({ agent, chat, room, userId, owner, open, activeId, draft, onSelect, onNew, onClose, onCancelDraft }: {
   /** Workspace owners may delete anyone's comment; members delete their own and their agent's. */
-  chat?: ChatContext; room: Room; userId: string; owner: boolean; open: boolean; activeId: string | null; draft: CommentAnchor | null;
+  agent: Chat; chat?: ChatContext; room: Room; userId: string; owner: boolean; open: boolean; activeId: string | null; draft: CommentAnchor | null;
   onSelect: (thread: CommentThread | null) => void; onNew: () => void; onClose: () => void; onCancelDraft: () => void;
 }) {
   const posting = useRef(false);
@@ -48,7 +48,6 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
   const online = room.status === "open";
   // One new comment is drafted at a time. Placing it again moves it, so its text stays with it.
   const draftKey = chat ? `new:${chat.page.id}` : "new";
-  const agent = useChat(chat, active?.id ?? draftKey);
   const composer = (key: string) => ({ body: drafts[key] ?? "", members, onBodyChange: (body: string) => setDrafts((previous) => {
     const next = { ...previous };
     if (body) next[key] = body; else delete next[key];
@@ -155,6 +154,9 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
   };
   const failure = active && agent.failure?.id === active.id ? agent.failure : null;
   const inspection = agent.inspection?.id === currentDetail?.id && agent.inspection?.revision === currentDetail?.revision ? agent.inspection : null;
+  const stateId = inspection?.stateId;
+  const stateLink = chat && stateId && room.nodes.get(stateId)?.pageId === chat.page.id &&
+    <Button size="sm" variant="link" onClick={() => { chat.focus([stateId]); onClose(); }}>Show state on canvas</Button>;
   const pinned = draft ?? (active && !active.anchor.unpinned ? active.anchor : null);
   const draftId = active ? `reply:${active.id}` : draftKey;
   const messageKey = inspect ? `${draftId}:${inspect.session.id}:${picked?.rev}:${picked?.target.offset}` : draftId;
@@ -209,7 +211,7 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
       <Button variant="secondary" size="sm" onClick={agent.stop}>Stop</Button>
     </div>}
     {failure && active && !agent.pending && <div className="chat-failure" role="alert">{failure.message}
-      {!failure.element && !inspect && failure.revision === active.revision && <Button variant="secondary" size="sm" disabled={disabled} onClick={() => void agent.run(active, scope)}>Retry</Button>}
+      {!failure.element && !inspect && failure.revision === active.revision && <Button variant="secondary" size="sm" disabled={disabled} onClick={() => void agent.run(active, failure.stateScope ?? scope)}>Retry</Button>}
     </div>}
     {inspect && <Suspense fallback={<p role="status">Opening inspector…</p>}>
       <Inspector inspect={inspect} room={room} onPick={setPicked} disabled={disabled}
@@ -294,6 +296,7 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
               </div>
               <p><MentionText body={message.body} mentions={message.mentions} userId={userId} /></p>
               {chat && inspection && message === currentDetail.messages.at(-1) && message.author.agent && <>
+                {stateLink}
                 {inspection.screenshot && <Button asChild size="sm" variant="link"><a download="sharpner-check.jpg" href={`data:image/jpeg;base64,${inspection.screenshot}`}>Screenshot</a></Button>}
                 {inspection.draft && <Button asChild size="sm" variant="link"><a download="sharpner-draft.json" href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(inspection.draft))}`}>Download draft</a></Button>}
               </>}

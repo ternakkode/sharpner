@@ -1,15 +1,19 @@
 import { z } from "zod";
+import { frameStates } from "./frame-review";
 import { maxTargets } from "./agent";
 import { maxIncluded } from "./references";
 
 const id = z.string().min(1).max(128);
 const target = z.object({ id, rev: z.int().positive() });
 
+export const reviewRequest = z.object({ fileId: z.uuid(), pageId: id, target }).strict();
+
 const turn = z.object({
   pageId: id,
   threadId: id,
   revision: z.int().positive(),
   provider: z.enum(["codex", "claude"]),
+  state: z.enum(frameStates).optional(),
 });
 
 const request = turn
@@ -53,7 +57,7 @@ export type ElementPatch = z.infer<typeof elementPatch>;
 export const chatSelection = request.pick({ pageId: true, targets: true });
 export const chatRequest = request
   .extend({ element: element.optional() })
-  .refine((turn) => !turn.element || turn.targets.length === 1);
+  .refine((turn) => !turn.element || (!turn.state && turn.targets.length === 1));
 
 export const newFrame = z.object({
   name: z.string().trim().min(1).max(200),
@@ -67,11 +71,13 @@ export const newFrame = z.object({
 });
 
 export const localRequest = z.discriminatedUnion("action", [
+  reviewRequest.omit({ fileId: true }).extend({ action: z.literal("review") }),
   request.omit({ fileId: true }).extend({ action: z.literal("read") }),
   request.omit({ fileId: true, referenceIds: true }).extend({
     action: z.literal("apply"),
     contextRevision: z.int().nonnegative(),
     visual: z.boolean().optional(),
+    designRev: z.string().optional(),
     summary: z.string().trim().min(1).max(4000),
     changes: z.array(target.extend({ source: z.string().min(1).max(1_000_000) })).max(maxTargets),
     frames: z.array(newFrame).max(6),

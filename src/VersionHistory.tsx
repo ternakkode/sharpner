@@ -1,11 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useEffect, useState, type ReactElement } from "react";
 import { IconRestore } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
-import { specimenWidth } from "../shared/catalog-specimens";
-import { scopeDesign } from "../shared/component-scope";
-import { frameDocument, renderedHtml, type DesignSystem } from "../shared/types";
-import { versionLimit, type Comparison, type SavedNode, type Version } from "../shared/versions";
+import { DesignPreview } from "./DesignPreview";
+import { versionLimit, type Comparison, type Version } from "../shared/versions";
 import { api } from "./api";
 import { askConfirm } from "./dialog";
 import { ResponsiveDialog } from "./dialog-runtime";
@@ -169,7 +167,7 @@ function Turn({ path, version, busy, setBusy, onRestored }: TurnProps) {
       )}
       <div className="grid min-w-0 gap-3 sm:grid-cols-2" key={node.id}>
         {old ? (
-          <Preview label="Before" node={old} design={before.design} />
+          <DesignPreview label="Before" node={old} design={before.design} />
         ) : (
           <div className="grid gap-2 sm:grid-rows-[auto_1fr]">
             <span>Before</span>
@@ -178,7 +176,7 @@ function Turn({ path, version, busy, setBusy, onRestored }: TurnProps) {
             </p>
           </div>
         )}
-        <Preview label="After" node={node} design={after.design} />
+        <DesignPreview label="After" node={node} design={after.design} />
       </div>
       {error && <p role="alert">{error}</p>}
       {version.restoredAt ? (
@@ -193,75 +191,5 @@ function Turn({ path, version, busy, setBusy, onRestored }: TurnProps) {
         </div>
       )}
     </>
-  );
-}
-
-type PreviewProps = { label: string; node: SavedNode; design: DesignSystem };
-
-function Preview({ label, node, design }: PreviewProps) {
-  const box = useRef<HTMLDivElement>(null);
-  const frame = useRef<HTMLIFrameElement>(null);
-  const [available, setAvailable] = useState(0);
-  const [height, setHeight] = useState(node.height ?? 800);
-  const width = specimenWidth(node);
-  const scale = Math.min(1, available / width);
-  const doc = useMemo(() => {
-    const html = renderedHtml(node, node.source, design);
-
-    return frameDocument(html, {
-      base: location.origin,
-      design: scopeDesign(html, design),
-      measure: node.height === null,
-    });
-  }, [node, design]);
-
-  useEffect(() => {
-    const observer = new ResizeObserver((entries) => setAvailable(entries[0]!.contentRect.width));
-
-    observer.observe(box.current!);
-    const measure = (e: MessageEvent) => {
-      if (node.height !== null || e.source !== frame.current?.contentWindow) return;
-
-      const h = e.data?.sharpnerHeight;
-
-      if (Number.isFinite(h) && h > 0) setHeight(Math.min(h, 32000));
-    };
-
-    window.addEventListener("message", measure);
-
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("message", measure);
-    };
-  }, [node]);
-
-  return (
-    <figure className="grid min-w-0 content-start gap-2">
-      <figcaption className="flex justify-between">
-        {label}
-        <span className="text-muted-foreground">
-          Revision {node.rev} · {width} × {node.height ?? "auto"}
-        </span>
-      </figcaption>
-      <div
-        ref={box}
-        className="max-h-[51dvh] overflow-x-hidden overflow-y-auto rounded-lg bg-canvas"
-      >
-        <div
-          className="mx-auto overflow-hidden"
-          style={{ width: width * scale, height: height * scale }}
-        >
-          <iframe
-            ref={frame}
-            title={`${label} · ${node.name}`}
-            sandbox="allow-scripts"
-            tabIndex={-1}
-            srcDoc={doc}
-            className="pointer-events-none origin-top-left border-0 bg-white"
-            style={{ width, height, transform: `scale(${scale})` }}
-          />
-        </div>
-      </div>
-    </figure>
   );
 }

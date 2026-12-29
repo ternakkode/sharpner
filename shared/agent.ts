@@ -1,5 +1,6 @@
 import type { Reference } from "./references";
 import type { DesignMemory } from "./memory";
+import type { FrameState, StateTurn } from "./frame-review";
 import type { CanvasNode, DesignSystem } from "./types";
 
 export const providers = { codex: "Codex CLI", claude: "Claude Code" };
@@ -9,12 +10,18 @@ export type Target = Pick<CanvasNode, "id" | "rev">;
 export type DesignSource = Target &
   Pick<CanvasNode, "kind" | "name" | "width" | "height"> & { source: string };
 export type ChatTurn = { threadId: string; revision: number; pageId: string };
-export type AgentReply = ChatTurn & { summary: string; targets: Target[]; contextRevision: number };
+export type AgentReply = ChatTurn & {
+  summary: string;
+  targets: Target[];
+  contextRevision: number;
+  stateTurn?: StateTurn;
+};
 export type SelectionContext = {
   references?: Reference[];
   contextRevision: number;
   memory: DesignMemory;
   nodes: DesignSource[];
+  state?: FrameState;
   design: DesignSystem;
   page: string;
   messages: { author: string; body: string }[];

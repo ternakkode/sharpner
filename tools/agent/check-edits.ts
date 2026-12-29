@@ -94,7 +94,7 @@ ${JSON.stringify({ previousReply, diagnostics: initial.problems.slice(0, 20) })}
 
   signal.throwIfAborted();
 
-  if (final.unavailable || final.problems.length)
+  if (unresolved(final))
     return hold(
       repaired,
       `Still unresolved after one repair. ${describe(final)}`,
@@ -113,6 +113,10 @@ ${JSON.stringify({ previousReply, diagnostics: initial.problems.slice(0, 20) })}
     final,
     `Repaired and rechecked. The first draft had these issues. ${describe(initial)}`,
   );
+}
+
+function unresolved(report: Report) {
+  return report.unavailable || report.problems.length > 0;
 }
 
 function lostText(initial: Report, final: Report) {

@@ -24,6 +24,10 @@ export function designPrompt({ references: _references, ...context }: SelectionC
   if (data.length > maxContextChars)
     throw new Error("That selection is too large. Try a smaller design.");
 
+  const stateInstruction = context.state
+    ? `For this turn the selected frame is read-only. Create exactly one new frame showing its ${context.state} state. Keep its width and height, page structure, navigation, component instances and tokens. Make the state clear through realistic content and relevant actions. For an error include a visible retry action. Return edits: [].`
+    : "";
+
   return `You are the design agent in Sharpner Chat. Answer the last member message in the context of this conversation.
 Make requested changes directly. For a question give an answer without edits. For an ambiguous target ask a clarifying question.
 The supplied nodes are the editable designs on this page or the member's selection. A pin gives coordinates in the target design or page.
@@ -38,12 +42,13 @@ Memory examples are read-only excerpts of approved frames. Borrow relevant patte
 Use the supplied design tokens and components for context. Only change selected sources, never add scripts, event handlers or external resources.
 Return only JSON without markdown: {"summary":"Concise reply in the member's language","frames":[{"name":"Pricing","width":1200,"height":null,"source":"<main>...</main>"}],"edits":[{"index":0,"find":"exact unique text","replace":"replacement"}]}.
 Return empty arrays for unused actions. Use the supplied zero-based node index. Apply edits in order. Match text exactly once, including whitespace. Use an empty find only for a completely empty source. For an impossible request send an empty edits array and explain why in summary.
+${stateInstruction}
 ${data}`;
 }
 
 type Answer = { summary: string; changes: SourceChange[]; frames: z.infer<typeof newFrame>[] };
 
-export function readEdits({ nodes }: SelectionContext, text: string): Answer {
+export function readEdits({ nodes, state }: SelectionContext, text: string): Answer {
   const invalid = "The agent didn’t return a usable edit. Try a more specific request.";
   let parsed;
 
@@ -54,6 +59,8 @@ export function readEdits({ nodes }: SelectionContext, text: string): Answer {
   } catch {
     throw new Error(invalid);
   }
+
+  if (state) return stateAnswer(nodes, state, parsed);
 
   const sources = nodes.map((node) => node.source);
 
@@ -81,4 +88,29 @@ export function readEdits({ nodes }: SelectionContext, text: string): Answer {
   });
 
   return { summary: parsed.summary, changes, frames: parsed.frames };
+}
+
+function stateAnswer(
+  nodes: SelectionContext["nodes"],
+  state: NonNullable<SelectionContext["state"]>,
+  parsed: z.infer<typeof reply>,
+): Answer {
+  const [frame] = parsed.frames;
+  const [original] = nodes;
+
+  if (
+    parsed.edits.length ||
+    parsed.frames.length !== 1 ||
+    original?.kind !== "frame" ||
+    frame.width !== original.width ||
+    (frame.height ?? null) !== original.height ||
+    frame.source.trim() === original.source.trim()
+  )
+    throw new Error("Expected one new state at the original size. Nothing was changed.");
+
+  const suffix = ` · ${state}`;
+
+  frame.name = original.name.slice(0, 200 - suffix.length) + suffix;
+
+  return { summary: parsed.summary, changes: [], frames: [frame] };
 }

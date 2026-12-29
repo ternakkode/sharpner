@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "./toast";
 import { providers, hasSource, maxTargets, type Provider, type Target } from "../shared/agent";
 import type { ElementTarget } from "../shared/chat-schema";
+import type { FrameState } from "../shared/frame-review";
 import { childrenOf } from "../shared/layout";
 import type { CanvasNode, CommentAnchor, Page } from "../shared/types";
 import { api } from "./api";
@@ -17,7 +18,13 @@ export type ChatContext = {
   focus: (ids: string[]) => void;
 };
 
-type Scope = { element?: ElementTarget; label: string; targets: Target[]; error: string | null };
+type Scope = {
+  state?: FrameState;
+  element?: ElementTarget;
+  label: string;
+  targets: Target[];
+  error: string | null;
+};
 export function chatScope(
   room: Room,
   context: ChatContext,
@@ -105,7 +112,7 @@ function editableNodes(pageNodes: CanvasNode[], selected: CanvasNode[]) {
 }
 
 type Attempt = { id: string; revision: number };
-type Failure = Attempt & { message: string; element?: ElementTarget };
+type Failure = Attempt & { message: string; stateScope?: Scope; element?: ElementTarget };
 
 type ChatResult = {
   created: string[];
@@ -114,9 +121,9 @@ type ChatResult = {
   screenshot?: string;
   draft?: object;
 };
-type CheckResult = Attempt & Pick<ChatResult, "screenshot" | "draft">;
+type CheckResult = Attempt & { stateId?: string } & Pick<ChatResult, "screenshot" | "draft">;
 
-type Chat = {
+export type Chat = {
   inspection: CheckResult | null;
   included: string[];
   include: (ids: string[]) => void;
@@ -127,6 +134,17 @@ type Chat = {
   run: (thread: Attempt, scope: Scope, signal?: AbortSignal) => Promise<string | undefined>;
   stop: () => void;
 };
+function focusCreated(chat: ChatContext | undefined, pageId: string, created: string[]) {
+  if (created.length && chat?.page.id === pageId && !chat.selection.length) chat.focus(created);
+}
+
+function referenceSelection(scope: Scope, included: string[]) {
+  // Review opens a separate conversation. Manual inspector patches stay local.
+  if (scope.state || scope.element?.patch) return undefined;
+
+  return included;
+}
+
 export function useChat(context: ChatContext | undefined, draft: string): Chat {
   const [references, setReferences] = useState<{ draft: string; ids: string[] }>({
     draft,
@@ -134,7 +152,7 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
   });
   const included = references.draft === draft ? references.ids : [];
   const [provider, setProvider] = useState<Provider>(() =>
-    localStorage.getItem("sharpner:provider") === "claude" ? "claude" : "codex",
+    context && localStorage.getItem("sharpner:provider") === "claude" ? "claude" : "codex",
   );
   const [pending, setPending] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -149,11 +167,14 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
     if (!context || request.current || scope.error) return;
 
     const controller = new AbortController();
+    const referenceIds = referenceSelection(scope, included);
 
     const signal = voice ? AbortSignal.any([controller.signal, voice]) : controller.signal;
 
     request.current = controller;
-    setReferences({ draft: id, ids: included });
+
+    if (!scope.state) setReferences({ draft: id, ids: included });
+
     setPending(id);
     setFailure(null);
     const { fileId, page } = context;
@@ -169,8 +190,9 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
           revision,
           targets: scope.targets,
           provider,
-          referenceIds: scope.element?.patch ? undefined : included,
+          referenceIds,
           element: scope.element,
+          state: scope.state,
         },
       });
 
@@ -178,27 +200,24 @@ export function useChat(context: ChatContext | undefined, draft: string): Chat {
       setInspection({
         id,
         revision: revision + 1,
+        stateId: scope.state ? result.created[0] : undefined,
         screenshot: result.screenshot,
         draft: result.draft,
       });
-      if (!scope.element?.patch) setReferences({ draft: id, ids: [] });
+
+      if (referenceIds) setReferences({ draft: id, ids: [] });
 
       if (result.imagesSkipped)
         toast(`${providers[provider]} accepts text only. Screenshots were skipped.`);
 
-      if (
-        result.created.length &&
-        current.current?.page.id === page.id &&
-        !current.current.selection.length
-      ) {
-        current.current.focus(result.created);
-      }
+      focusCreated(current.current, page.id, result.created);
 
       return result.summary;
     } catch (e) {
       setFailure({
         id,
         revision,
+        stateScope: scope.state ? scope : undefined,
         element: scope.element,
         message: signal.aborted ? "Stopped." : (e as Error).message,
       });

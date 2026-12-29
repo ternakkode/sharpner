@@ -102,6 +102,17 @@ screenshot from the latest reply before sending again or reloading.
 **Stop** cancels a pending turn. A saved message
 stays in history even if you stop the agent. Use **Retry** after a failed turn.
 
+Select one frame and choose **Review widths and states** in the selection bar.
+Switch between desktop (1440 px), tablet (768 px) and mobile (390 px) to see
+the same content reflow. **Actual size** lets you scroll a wide preview.
+Each width shows offline findings. Long content is untested.
+
+Choose **Empty**, **Loading**, **Error with retry** or **Success** to ask the
+current Chat provider for a separate frame. Chat checks the new design at
+the original size and keeps the original unchanged. Use **Show state on canvas**
+in the reply or reopen the review to visit a linked state. After a change to
+the original, open **States from earlier revisions** to find older states.
+
 Open **Version history** in the local file menu to compare and undo a whole Chat
 turn. Each file keeps its last 20 design changes. If the two snapshots and their
 design system dependencies exceed 1 MiB, Chat rejects the turn. Try a smaller edit.

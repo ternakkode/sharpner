@@ -2,7 +2,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin, PreviewServer, ViteDevServer } from "vite";
 import { checkEdits, type CheckContext } from "./check-edits";
 import { localFilePage } from "../../shared/references";
-import { chatRequest, localRequest } from "../../shared/chat-schema";
+import { reviewFrame } from "./review-frame";
+import type { ReviewSource } from "../../shared/frame-review";
+import { chatRequest, localRequest, reviewRequest } from "../../shared/chat-schema";
 import type { z } from "zod";
 import { mobbin } from "./mobbin";
 import { voiceRelay } from "./voice";
@@ -18,6 +20,7 @@ export function localChat(): Plugin {
     server.middlewares.use((req, res, next) => {
       if (
         req.url !== "/api/agent/chat" &&
+        req.url !== "/api/agent/review" &&
         req.url !== "/api/agent/mobbin" &&
         req.url !== "/api/agent/voice"
       )
@@ -88,77 +91,109 @@ async function handle(
       return;
     }
 
-    const { fileId, targets, referenceIds, element, ...turn } = readChat(req, json);
+    const request = readRequest(req, json);
+    const { fileId } = request;
+    const key = "threadId" in request ? request.threadId : crypto.randomUUID();
 
-    if (element && !localFilePage(req.headers.origin!, req.headers.referer, fileId)) {
+    if (outsideEditor(req, request)) {
       res.writeHead(403).end(JSON.stringify({ error: "Inspect requires the local file editor." }));
 
       return;
     }
+
     const url = `http://127.0.0.1:${req.socket.localPort}/api/files/${fileId}/local-agent`;
 
-    if (running.has(turn.threadId))
-      throw new Error("This chat is busy. Wait for the current reply.");
+    if (running.has(key)) throw new Error("This chat is busy. Wait for the current reply.");
 
     if (running.size >= 4) throw new Error("All agents are busy. Try again shortly.");
 
-    running.add(turn.threadId);
+    running.add(key);
 
     try {
-      const { renderComponents, references, ...context } = await worker<CheckContext>(
-        url,
-        { action: "read", ...turn, targets, referenceIds },
-        signal,
-      );
-      let imagesSkipped = false;
-      const ask = async (prompt: string) => {
-        const response = await askAgent(turn.provider, prompt, signal, references);
+      if ("target" in request) {
+        const { pageId, target } = request;
+        const source = await worker<ReviewSource>(
+          url,
+          { action: "review", pageId, target },
+          signal,
+        );
 
-        imagesSkipped = response.imagesSkipped;
+        res.end(JSON.stringify(await reviewFrame(source, signal)));
 
-        return response.text;
-      };
-      const text = element ? null : await ask(designPrompt(context));
-      const edits = element
-        ? await elementAnswer(context, element, ask)
-        : readEdits(context, text!);
-      const { answer, screenshot, draft } = await checkEdits(
-        { ...context, renderComponents, references },
-        edits,
-        text,
-        turn.provider,
-        signal,
-      );
+        return;
+      }
 
-      signal.throwIfAborted();
-      const result = await worker<{ created: string[] }>(
-        url,
-        {
-          action: "apply",
-          ...turn,
-          targets,
-          ...answer,
-          visual: !!element?.patch,
-          contextRevision: context.contextRevision,
-        },
-        signal,
-      );
-
-      res.end(
-        JSON.stringify({ ...result, summary: answer.summary, screenshot, draft, imagesSkipped }),
-      );
+      res.end(JSON.stringify(await chatTurn(url, request, signal)));
     } finally {
-      running.delete(turn.threadId);
+      running.delete(key);
     }
   } catch (error) {
-    const message = signal.aborted
-      ? "The agent timed out. Try a smaller request."
-      : error instanceof SyntaxError
-        ? "Invalid chat request."
-        : (error as Error).message;
-
-    if (!res.destroyed) res.writeHead(400).end(JSON.stringify({ error: message }));
+    if (!res.destroyed)
+      res
+        .writeHead(400)
+        .end(
+          JSON.stringify({ error: errorMessage(error instanceof Error ? error : null, signal) }),
+        );
   }
+}
+
+function outsideEditor(req: IncomingMessage, request: ReturnType<typeof readRequest>) {
+  return (
+    "element" in request &&
+    request.element &&
+    !localFilePage(req.headers.origin!, req.headers.referer, request.fileId)
+  );
+}
+
+function errorMessage(error: Error | null, signal: AbortSignal) {
+  if (signal.aborted) return "The agent timed out. Try a smaller request.";
+
+  if (error instanceof SyntaxError) return "Invalid chat request.";
+
+  return error?.message ?? "Chat unavailable.";
+}
+
+async function chatTurn(url: string, request: z.infer<typeof chatRequest>, signal: AbortSignal) {
+  const { fileId: _fileId, targets, referenceIds, element, ...turn } = request;
+  const { renderComponents, references, designRev, ...context } = await worker<
+    CheckContext & { designRev?: string }
+  >(url, { action: "read", ...turn, targets, referenceIds }, signal);
+  let imagesSkipped = false;
+  const ask = async (prompt: string) => {
+    const response = await askAgent(turn.provider, prompt, signal, references);
+
+    imagesSkipped = response.imagesSkipped;
+
+    return response.text;
+  };
+
+  const text = element ? null : await ask(designPrompt(context));
+  const edits = element ? await elementAnswer(context, element, ask) : readEdits(context, text!);
+
+  const { answer, screenshot, draft } = await checkEdits(
+    { ...context, renderComponents, references },
+    edits,
+    text,
+    turn.provider,
+    signal,
+  );
+
+  signal.throwIfAborted();
+  const result = await worker<{ created: string[] }>(
+    url,
+    {
+      action: "apply",
+      ...turn,
+      targets,
+      ...answer,
+      visual: !!element?.patch,
+      designRev,
+      contextRevision: context.contextRevision,
+    },
+    signal,
+  );
+
+  return { ...result, summary: answer.summary, screenshot, draft, imagesSkipped };
 }
 
 async function worker<T>(
@@ -194,7 +229,14 @@ async function readBody(req: IncomingMessage) {
   return json;
 }
 
-function readChat(req: IncomingMessage, json: string) {
+function readRequest(req: IncomingMessage, json: string) {
+  if (req.url === "/api/agent/review") {
+    const review = reviewRequest.safeParse(JSON.parse(json));
+    if (!review.success) throw new Error("Invalid frame review.");
+
+    return review.data;
+  }
+
   const input = chatRequest.safeParse(JSON.parse(json));
   if (!input.success) throw new Error("Invalid chat request.");
 

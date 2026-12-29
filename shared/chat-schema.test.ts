@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { chatRequest, localRequest } from "./chat-schema";
+import { chatRequest, localRequest, reviewRequest } from "./chat-schema";
 
 const turn = {
   fileId: "ff44229a-8180-4318-80a7-30cd840b140b",
@@ -38,4 +38,24 @@ it("accepts only bounded frames from the local agent", () => {
   expect(localRequest.safeParse({ ...apply, frames: [{ ...frame, width: -1 }] }).success).toBe(
     false,
   );
+});
+
+it("only accepts named frame states and revision-bound review requests", () => {
+  const request = { fileId: turn.fileId, pageId: turn.pageId, target: turn.targets[0] };
+
+  expect(reviewRequest.safeParse(request).success).toBe(true);
+  expect(reviewRequest.safeParse({ ...request, target: { id: "n" } }).success).toBe(false);
+  expect(reviewRequest.safeParse({ ...request, source: "<script/>" }).success).toBe(false);
+
+  for (const state of ["Empty", "Loading", "Error with retry", "Success"])
+    expect(chatRequest.safeParse({ ...turn, state }).success).toBe(true);
+
+  expect(chatRequest.safeParse({ ...turn, state: "Edit original" }).success).toBe(false);
+  expect(
+    chatRequest.safeParse({
+      ...turn,
+      state: "Loading",
+      element: { offset: 0, tag: "p" },
+    }).success,
+  ).toBe(false);
 });

@@ -20,6 +20,7 @@ import { viewerMessage } from "./viewer-message";
 import { ViewerAccess } from "./viewer-access";
 import { PRESENCE_GRACE_MS, PRESENCE_SILENT_MS } from "../shared/presence";
 import { flowFrames, staleFrames, type Flow } from "../shared/flow";
+import { STATE_SCHEMA, linkState, stateLinks } from "./frame-states";
 import { VersionHistory, VERSION_SCHEMA } from "./versions";
 import { Comments, COMMENT_SCHEMA } from "./comments";
 import { DELETE_COMMENT_DENIED, mayDeleteMessage, mayDeleteThread } from "../shared/comments";
@@ -371,6 +372,7 @@ const MIGRATIONS = [
     sql.exec(`CREATE TABLE IF NOT EXISTS approvals (node_id TEXT PRIMARY KEY, data TEXT NOT NULL)`);
   },
   VERSION_SCHEMA,
+  STATE_SCHEMA,
 ];
 
 /** Files whose every preview the owner asked to redraw once on 4 Nov 2026: tupredices, fraxnet, fraxramp, sharpner. */
@@ -553,7 +555,7 @@ export class FileRoom extends DurableObject<Env> {
       components.reduce((total, c) => total + c.tag.length + c.html.length, 0) <= 2_000_000
       ? components : null;
 
-    return { context, memory, references: file.references, renderComponents };
+    return { context, memory, references: file.references, renderComponents, designRev: this.meta("designRev") ?? "0" };
   }
 
   /** Only this file's catalog is exported: libraries never re-export another library. */
@@ -723,9 +725,9 @@ export class FileRoom extends DurableObject<Env> {
   }
 
   /** What this file's frames render with: its library's design system overridden by its own. */
-  async designSystem(): Promise<DesignSystem & { library: { fileId: string; name: string } | null}> {
+  async designSystem(): Promise<DesignSystem & { designRev: string; library: { fileId: string; name: string } | null}> {
     const lib = await this.libraryInfo();
-    return { ...mergeDesignSystems(lib?.design, this.ownDesignSystem()), library: lib && { fileId: lib.fileId, name: lib.name } };
+    return { ...mergeDesignSystems(lib?.design, this.ownDesignSystem()), designRev: this.meta("designRev") ?? "0", library: lib && { fileId: lib.fileId, name: lib.name } };
   }
 
   private async libraryInfo(): Promise<LibraryInfo | null> {
@@ -762,6 +764,7 @@ export class FileRoom extends DurableObject<Env> {
     if (saved) this.touch(fileId);
     return saved;
   }
+  frameStates(id: string) { return stateLinks(this.sql, id); }
 
   listVersions() { return this.versions.list(); }
 
@@ -816,6 +819,8 @@ export class FileRoom extends DurableObject<Env> {
 
         if (reply.contextRevision !== this.contextRevision()) throw new Error("The file or its memory changed. Retry with the latest context.");
         if (!ops.length) return;
+
+        if (reply.stateTurn) linkState(this.sql, reply.stateTurn, ops, current.get(reply.targets[0]?.id), input.designRev() ?? "0");
       }
 
       const save = reply && this.versions.capture(input, ops, by.name);
@@ -1082,6 +1087,9 @@ export class FileRoom extends DurableObject<Env> {
     if (raw) staleThumbs.push(...thumbKeys(raw));
     this.sql.exec(`DELETE FROM nodes WHERE id = ?`, id);
     this.sql.exec(`DELETE FROM approvals WHERE node_id = ?`, id);
+
+    if (n.kind === "frame") this.sql.exec(`DELETE FROM frame_states WHERE frameId = ? OR originalId = ?`, id, id);
+
     this.describe(id, "");
     deleted.add(id);
     if (isRendered(n.kind)) {
