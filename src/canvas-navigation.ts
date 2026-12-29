@@ -43,3 +43,15 @@ export function canvasNavigation(rects: Rect[], size: { w: number; h: number }) 
     fit: (targets: Rect[], maxZoom = 1) => constrain(targets.length ? fitRect(union(targets), maxZoom, selectionViewport) : fitRect(bounds, maxZoom)),
   };
 }
+
+/** Map the painted surface, including its padding, to the new camera. Reject a
+ * transform that would expose an unpainted edge or visibly stretch labels. */
+export function sceneTransform(painted: Camera, next: Camera, size: { w: number; h: number }, pad: number) {
+  const scale = next.z / painted.z;
+  if (scale < 0.88 || scale > 1.12) return null;
+  const x = next.x - painted.x * scale + pad * (1 - scale);
+  const y = next.y - painted.y * scale + pad * (1 - scale);
+  if (x > pad || y > pad || x + (size.w + 2 * pad) * scale < size.w + pad ||
+      y + (size.h + 2 * pad) * scale < size.h + pad) return null;
+  return { x, y, scale };
+}

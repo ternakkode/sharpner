@@ -1,3 +1,4 @@
+import { scopeDesign } from "../shared/component-scope";
 import { selectThumbnail } from "../shared/thumbnails";
 import { reloadIfStale } from "./stale-build";
 import { layoutHeight } from "../shared/layout";
@@ -6,14 +7,15 @@ import type { Approval } from "../shared/approvals";
 import { PRESENCE_REPEAT_MS } from "../shared/presence";
 import {
   componentTag, mergeDesignSystems, emptyBrand,
-  type CanvasNode, type ClientMsg, type CommentAnchor, type CommentDetail, type CommentThread, type MentionableMember, type DesignSystem, type LibraryInfo, type Page, type Peer, type Presence, type ServerMsg,
+  type CanvasNode, type ClientMsg, type ComponentDef, type CommentAnchor, type CommentDetail, type CommentThread, type MentionableMember, type DesignSystem, type LibraryInfo, type Page, type Peer, type Presence, type ServerMsg,
 } from "../shared/types";
 
 type Status = "connecting" | "open" | "offline" | "gone" | "denied";
+type PageSnapshot = { nodes: CanvasNode[] };
 
 /** How long after an agent's last touch a node still counts as being worked on. Agents edit in bursts. */
 const AGENT_QUIET_MS = 6000;
-const MAX_CACHED_FRAMES = 128;
+const MAX_CACHED_SOURCES = 128;
 const MAX_CACHED_SOURCE_BYTES = 8 * 1024 * 1024;
 const SOURCE_BATCH_SIZE = 8;
 const MAX_INFLIGHT_SOURCES = 16;
@@ -49,6 +51,10 @@ export class Room {
   version = 0;
   /** Geometry, page membership and measured heights; cursor traffic does not invalidate layout. */
   dataRevision = 0;
+  /** Page and node metadata only. Live measurements leave selection intact. */
+  metadataRevision = 0;
+  /** Page details, section names and design counts used by the Pages panel. */
+  pageListRevision = 0;
   /** Cached source contents; separate from geometry and presence. */
   sourceRevision = 0;
   /** Comment summaries change navigation bounds independently of node geometry and cursor traffic. */
@@ -56,14 +62,23 @@ export class Room {
 
   private ws: WebSocket | null = null;
   private listeners = new Set<() => void>();
+  private documents = new Set<() => void>();
+  private cursors = new Set<() => void>();
   private wanted = new Set<string>();
   private inflight = new Map<string, number>();
   private visibleSources = new Set<string>();
   private designNodes = new Map<string, CanvasNode>();
-  private frameSources = new Map<string, number>();
-  private frameSourceBytes = 0;
+  private tokenIds = new Set<string>();
+  private componentIds = new WeakMap<ComponentDef, string>();
+  private dependencies = new Map<string, string[]>();
+  private pinned = new Set<string>();
+  private reusable = new Map<string, number>();
+  private reusableBytes = 0;
   private flushQueued = false;
-  private pageCache = new Map<string, CanvasNode[]>();
+  private interestsChanged = false;
+  private pageCache = new Map<string, PageSnapshot>();
+  private pageMembership = new Map<string, { orderById: Map<string, number>; needsSort: boolean }>();
+  private nextNodeOrder = 0;
   private retry = 0;
   private presence: Presence = { pageId: null, selection: [], cursor: null };
   private presenceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -86,15 +101,45 @@ export class Room {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
   };
-  getVersion = () => this.version;
-  private emit() {
-    this.version++;
-    for (const fn of this.listeners) fn();
-  }
+  subscribeDocuments = (fn: () => void) => {
+    this.documents.add(fn);
+    return () => this.documents.delete(fn);
+  };
+  subscribeCursors = (fn: () => void) => {
+    this.cursors.add(fn);
+    return () => this.cursors.delete(fn);
+  };
 
-  private changedData() {
-    this.dataRevision++;
-    this.pageCache.clear();
+  private cursorVersion = 0;
+  private pendingFrame = 0;
+  private pendingDocuments = false;
+  private pendingCursors = false;
+  getEditorVersion = () => this.version;
+  getCursorVersion = () => this.cursorVersion;
+  private publish = () => {
+    this.pendingFrame = 0;
+    const documents = this.pendingDocuments, cursors = this.pendingCursors;
+    this.pendingDocuments = this.pendingCursors = false;
+    if (documents) for (const fn of this.documents) fn();
+    if (cursors) for (const fn of this.cursors) fn();
+  };
+  private emit(change: "all" | "source" | "cursor" = "all") {
+    if (change !== "source") {
+      this.cursorVersion++;
+      this.pendingCursors = true;
+    }
+    if (change !== "cursor") this.pendingDocuments = true;
+    // Cursor samples never visit frame subscribers, and incoming HTML never visits the editor.
+    if (change !== "all" && typeof requestAnimationFrame === "function") {
+      if (!this.pendingFrame && (this.documents.size || this.cursors.size)) this.pendingFrame = requestAnimationFrame(this.publish);
+      return;
+    }
+    if (change === "all") {
+      this.version++;
+      for (const fn of this.listeners) fn();
+    }
+    if (this.pendingFrame) cancelAnimationFrame(this.pendingFrame);
+    this.publish();
   }
 
   /** Whether this room was connected before, and when the member last did something in it. */
@@ -175,6 +220,8 @@ export class Room {
 
   close() {
     this.closed = true;
+    if (this.pendingFrame) cancelAnimationFrame(this.pendingFrame);
+    this.pendingFrame = 0;
     this.reconnectCheck?.abort();
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
@@ -197,7 +244,22 @@ export class Room {
         const previousNodes = this.nodes;
         this.status = "open";
         this.pages = msg.pages;
-        this.nodes = new Map(msg.nodes.map((n) => [n.id, selectThumbnail(n)]));
+        this.nodes = new Map();
+        this.designNodes.clear();
+        this.tokenIds.clear();
+        this.pageCache.clear();
+        this.pageMembership.clear();
+        this.nextNodeOrder = 0;
+        for (const node of msg.nodes) {
+          const selected = selectThumbnail(node);
+          this.nodes.set(node.id, selected);
+          this.addPageNode(node, this.nextNodeOrder++);
+          let page = this.pageCache.get(node.pageId);
+          if (!page) this.pageCache.set(node.pageId, page = { nodes: [] });
+          page.nodes.push(selected);
+          if (isDesignNode(node)) this.designNodes.set(node.id, node);
+          if (node.kind === "tokens") this.tokenIds.add(node.id);
+        }
         this.peers = new Map(msg.peers.map((p) => [p.cid, p]));
         const comments = new Map((msg.comments ?? []).map((t) => [t.id, t]));
         for (const id of this.comments.keys()) if (!comments.has(id)) this.deletedComments.add(id);
@@ -207,9 +269,10 @@ export class Room {
         this.library = msg.library;
         this.coverNodeId = msg.coverNodeId ?? null;
         this.brand = msg.brand ?? emptyBrand();
-        this.designNodes = new Map(msg.nodes.filter(isDesignNode).map((node) => [node.id, node]));
         this.designRevision++;
-        this.changedData();
+        this.dataRevision++;
+        this.metadataRevision++;
+        this.pageListRevision++;
         this.inflight.clear();
         this.wanted.clear();
         for (const [id, cached] of this.sources) {
@@ -221,30 +284,59 @@ export class Room {
             || previousNodes.get(id)?.thumbTheme !== this.nodes.get(id)?.thumbTheme) this.heights.delete(id);
         }
         for (const id of this.visibleSources) if (!this.nodes.has(id)) this.visibleSources.delete(id);
-        this.reconcileSources();
+        this.scheduleFlush(true);
         break;
       }
       case "sync": {
         if (msg.coverNodeId !== undefined) this.coverNodeId = msg.coverNodeId;
         if (msg.brand !== undefined) this.brand = msg.brand;
+        let pageListChanged = !!(msg.pages?.length || msg.pageDels?.length);
         if (msg.pages) for (const p of msg.pages) this.upsertPage({ ...p, kind: p.kind ?? "canvas" });
         if (msg.pageDels) for (const pageId of msg.pageDels) this.forgetPage(pageId);
-        if (msg.nodeDels) for (const id of msg.nodeDels) this.forgetNode(id);
+        if (msg.nodeDels) for (const id of msg.nodeDels) {
+          if (this.forgetNode(id)) pageListChanged = true;
+        }
+        const added: string[] = [];
+        const updatedPages = new Set<string>();
         for (const n of msg.nodes ?? []) {
-          if (!this.nodes.has(n.id)) {
-            this.appeared.set(n.id, performance.now());
-            this.later(() => { this.appeared.delete(n.id); this.emit(); }, 1500);
-          }
           const previous = this.nodes.get(n.id);
+          if (!previous) added.push(n.id);
+          if (!previous || previous.pageId !== n.pageId || previous.kind !== n.kind ||
+            (n.kind === "section" && previous.name !== n.name)) pageListChanged = true;
           // The previous source keeps live previews on screen until the new revision arrives; unmounting
           // them would flash the outdated thumbnail underneath. reconcileSources refetches by revision.
           if (previous && (previous.rev !== n.rev || n.thumbRev === n.rev && (previous.thumbHi !== n.thumbHi || previous.thumbTheme !== n.thumbTheme))) this.heights.delete(n.id);
+          if (previous?.pageId === n.pageId) updatedPages.add(n.pageId);
+          else {
+            // A move retains the node's insertion order in the file.
+            const order = previous ? this.removePageNode(previous) : this.nextNodeOrder++;
+            this.addPageNode(n, order, !!previous);
+            this.pageCache.delete(n.pageId);
+          }
           this.nodes.set(n.id, selectThumbnail(n));
           this.updateDesignNode(n);
-          if (msg.by?.agent) this.markAgent(n.id, msg.by.name);
         }
-        if (msg.pages?.length || msg.pageDels?.length || msg.nodes?.length || msg.nodeDels?.length) this.changedData();
-        this.reconcileSources();
+        // Revisions and preview updates keep membership and order. Only visit
+        // the affected pages once, even when the server replaces many previews.
+        for (const id of updatedPages) {
+          const page = this.pageCache.get(id);
+          if (page) this.pageCache.set(id, { nodes: page.nodes.map((node) => this.nodes.get(node.id)!) });
+        }
+        if (added.length) {
+          const now = performance.now();
+          for (const id of added) this.appeared.set(id, now);
+          this.later(() => {
+            for (const id of added) if (this.appeared.get(id) === now) this.appeared.delete(id);
+            this.emit();
+          }, 1500);
+        }
+        if (msg.by?.agent && msg.nodes?.length) this.markAgent(msg.nodes.map((n) => n.id), msg.by.name);
+        if (msg.pages?.length || msg.pageDels?.length || msg.nodes?.length || msg.nodeDels?.length) {
+          this.dataRevision++;
+          this.metadataRevision++;
+        }
+        if (pageListChanged) this.pageListRevision++;
+        this.scheduleFlush(true);
         break;
       }
       case "source":
@@ -252,30 +344,49 @@ export class Room {
           this.inflight.delete(item.id);
           const node = this.nodes.get(item.id);
           // A queued response can arrive after a newer edit or deletion.
-          if (!node || !hasSource(node) || node.rev !== item.rev) continue;
+          if (!node || !hasSource(node)) continue;
+          if (node.rev !== item.rev) {
+            if (this.pinned.has(item.id) && this.sources.get(item.id)?.rev !== node.rev) this.wanted.add(item.id);
+            continue;
+          }
           this.forgetSource(item.id);
           this.sources.set(item.id, { rev: item.rev, source: item.source });
           this.sourceRevision++;
           if (isDesignNode(node)) this.designRevision++;
-          else {
+          if (node.kind !== "tokens") {
             const bytes = item.source.length * 2;
-            this.frameSources.set(item.id, bytes);
-            this.frameSourceBytes += bytes;
+            this.reusable.set(item.id, bytes);
+            this.reusableBytes += bytes;
           }
         }
-        this.trimSources();
-        this.reconcileSources();
-        break;
+        // The frame HTML is already the input to scopeDesign. Start its definition
+        // requests before the next paint. FrameNode reuses the same memoized scope.
+        for (const { id, rev, source } of msg.items) {
+          if (!this.visibleSources.has(id)) continue;
+          const node = this.nodes.get(id);
+          if (node?.kind !== "frame" || node.rev !== rev) continue;
+          const scope = scopeDesign(source, this.design());
+          this.needComponents(id, this.requirements(scope).ids);
+        }
+        if (this.interestsChanged) this.reconcileSources();
+        else this.trimSources();
+        this.scheduleFlush();
+        return this.emit("source");
       case "activity":
-        for (const id of msg.ids) this.markAgent(id, msg.by.name);
+        this.markAgent(msg.ids, msg.by.name);
         break;
       case "library":
         this.library = msg.library;
         this.designRevision++;
         break;
-      case "peer":
-        this.peers.set(msg.peer.cid, msg.peer);
+      case "peer": {
+        const peer = msg.peer, prev = this.peers.get(peer.cid);
+        this.peers.set(peer.cid, peer);
+        if (prev && prev.id === peer.id && prev.pageId === peer.pageId && prev.name === peer.name &&
+            prev.avatar === peer.avatar && prev.agent === peer.agent && prev.selection.length === peer.selection.length &&
+            prev.selection.every((id, i) => id === peer.selection[i])) return this.emit("cursor");
         break;
+      }
       case "peer.leave":
         this.peers.delete(msg.cid);
         break;
@@ -295,18 +406,24 @@ export class Room {
   }
 
   /** An agent touched a node: keep it "working" until it has been quiet for a few seconds, then settle. */
-  private markAgent(id: string, name: string) {
-    const until = Date.now() + AGENT_QUIET_MS;
-    this.agentActivity.set(id, { name, until });
-    this.agentDone.delete(id);
+  private markAgent(ids: string[], name: string) {
+    // All nodes in an edit share a clock and a single pair of expiry notifications.
+    const activity = { name, until: Date.now() + AGENT_QUIET_MS };
+    for (const id of ids) {
+      this.agentActivity.set(id, activity);
+      this.agentDone.delete(id);
+    }
     this.later(() => {
-      const cur = this.agentActivity.get(id);
-      if (!cur || cur.until > Date.now()) return;
-      this.agentActivity.delete(id);
-      this.agentDone.set(id, performance.now());
+      const finished = ids.filter((id) => this.agentActivity.get(id) === activity);
+      if (!finished.length) return;
+      const now = performance.now();
+      for (const id of finished) {
+        this.agentActivity.delete(id);
+        this.agentDone.set(id, now);
+      }
       this.emit();
       this.later(() => {
-        this.agentDone.delete(id);
+        for (const id of finished) if (this.agentDone.get(id) === now) this.agentDone.delete(id);
         this.emit();
       }, 900);
     }, AGENT_QUIET_MS + 50);
@@ -314,47 +431,86 @@ export class Room {
 
   // ---- sources & design system --------------------------------------------
 
-  /** Replaces the live viewport's source interest. Design definitions remain pinned independently. */
+  /** Pin only live documents, their dependencies and the file's token sheets. */
   needSources(ids: string[]) {
     this.visibleSources = new Set(ids.filter((id) => {
       const node = this.nodes.get(id);
       return node && hasSource(node);
     }));
-    for (const id of this.visibleSources) {
-      const bytes = this.frameSources.get(id);
-      if (bytes !== undefined) {
-        this.frameSources.delete(id);
-        this.frameSources.set(id, bytes);
-      }
+    this.scheduleFlush(true);
+  }
+
+  /** A scope includes unresolved tags. As definitions arrive, the same scope walk
+   * discovers nested dependencies, including references from library components. */
+  requirements(scope: DesignSystem) {
+    const ids: string[] = [];
+    let ready = true;
+    for (const component of scope.components) {
+      const id = this.componentIds.get(component);
+      if (!id) continue;
+      ids.push(id);
+      if (this.sources.get(id)?.rev !== this.nodes.get(id)?.rev) ready = false;
     }
-    this.trimSources();
-    this.reconcileSources();
+    for (const id of this.tokenIds) if (this.sources.get(id)?.rev !== this.nodes.get(id)?.rev) ready = false;
+    return { ids, ready };
+  }
+
+  needComponents(owner: string, ids: string[]) {
+    const previous = this.dependencies.get(owner);
+    if (ids.length) {
+      if (previous?.length === ids.length && ids.every((id, i) => previous[i] === id)) return;
+      this.dependencies.set(owner, ids);
+    } else if (!this.dependencies.delete(owner)) return;
+    this.scheduleFlush(true);
   }
 
   private reconcileSources() {
-    const needed = new Set([...this.designNodes.keys(), ...this.visibleSources]);
-    for (const id of this.wanted) {
-      const node = this.nodes.get(id);
-      if (!needed.has(id) || !node || this.sources.get(id)?.rev === node.rev) this.wanted.delete(id);
+    this.interestsChanged = false;
+    const needed = new Set(this.tokenIds);
+    for (const id of this.visibleSources) {
+      needed.add(id);
+      for (const child of this.dependencies.get(id) ?? []) if (this.designNodes.has(child)) needed.add(child);
     }
+    this.pinned = needed;
+    this.wanted.clear();
     for (const id of needed) {
       const node = this.nodes.get(id);
-      if (!node || !hasSource(node) || this.inflight.has(id) || this.sources.get(id)?.rev === node.rev) continue;
-      this.wanted.add(id);
+      if (!node || !hasSource(node)) continue;
+      const bytes = this.reusable.get(id);
+      if (bytes !== undefined) {
+        this.reusable.delete(id);
+        this.reusable.set(id, bytes);
+      }
+      if (!this.inflight.has(id) && this.sources.get(id)?.rev !== node.rev) this.wanted.add(id);
     }
-    if (this.wanted.size && !this.flushQueued) {
-      this.flushQueued = true;
-      queueMicrotask(() => { this.flushQueued = false; this.flush(); });
-    }
+    this.trimSources();
+  }
+
+  // Commit a whole viewport together. A component moving between frames must
+  // stay pinned until all of their layout effects have declared the next set.
+  private scheduleFlush(interestsChanged = false) {
+    this.interestsChanged ||= interestsChanged;
+    if (this.flushQueued || this.closed) return;
+    if (!this.interestsChanged && (!this.wanted.size || this.inflight.size >= MAX_INFLIGHT_SOURCES)) return;
+    this.flushQueued = true;
+    queueMicrotask(() => {
+      this.flushQueued = false;
+      if (this.closed) return;
+      if (this.interestsChanged) this.reconcileSources();
+      this.flush();
+    });
   }
 
   private flush() {
     if (this.closed || this.status !== "open" || this.ws?.readyState !== WebSocket.OPEN) return;
     const available = Math.max(0, MAX_INFLIGHT_SOURCES - this.inflight.size);
-    const ids = [...this.wanted].filter((id) => {
+    if (!available) return;
+    const ids: string[] = [];
+    for (const id of this.wanted) {
       const node = this.nodes.get(id);
-      return node && hasSource(node) && !this.inflight.has(id) && this.sources.get(id)?.rev !== node.rev;
-    }).slice(0, available);
+      if (node && hasSource(node) && !this.inflight.has(id) && this.sources.get(id)?.rev !== node.rev) ids.push(id);
+      if (ids.length === available) break;
+    }
     for (let i = 0; i < ids.length; i += SOURCE_BATCH_SIZE) {
       const batch = ids.slice(i, i + SOURCE_BATCH_SIZE);
       for (const id of batch) {
@@ -366,37 +522,65 @@ export class Room {
   }
 
   private forgetSource(id: string) {
-    const bytes = this.frameSources.get(id);
+    const bytes = this.reusable.get(id);
     if (bytes !== undefined) {
-      this.frameSourceBytes -= bytes;
-      this.frameSources.delete(id);
+      this.reusableBytes -= bytes;
+      this.reusable.delete(id);
     }
-    if (this.sources.delete(id)) this.sourceRevision++;
+    if (this.sources.delete(id)) {
+      this.sourceRevision++;
+      if (this.designNodes.has(id)) {
+        this.designRevision++;
+        this.designCache = null;
+      }
+    }
   }
 
   private trimSources() {
-    // Visible sources and design definitions must remain usable even if they exceed the cache budget.
-    // The limits apply to the reusable screen cache, evicting only the least recently needed entries.
-    for (const [id] of this.frameSources) {
-      if (this.frameSources.size <= MAX_CACHED_FRAMES && this.frameSourceBytes <= MAX_CACHED_SOURCE_BYTES) break;
-      if (!this.visibleSources.has(id)) this.forgetSource(id);
+    // Offscreen screens and components share the reusable budget. Never evict
+    // the dependencies of a mounted document, even when it alone exceeds the budget.
+    for (const [id] of this.reusable) {
+      if (this.reusable.size <= MAX_CACHED_SOURCES && this.reusableBytes <= MAX_CACHED_SOURCE_BYTES) break;
+      if (!this.pinned.has(id)) this.forgetSource(id);
     }
   }
 
   private updateDesignNode(node: CanvasNode) {
     const previous = this.designNodes.get(node.id);
+    if (node.kind === "tokens") this.tokenIds.add(node.id);
+    else this.tokenIds.delete(node.id);
     if (isDesignNode(node)) {
       this.designNodes.set(node.id, node);
-      if (!previous || previous.name !== node.name || previous.rev !== node.rev) this.designRevision++;
+      if (!previous || previous.kind !== node.kind || previous.name !== node.name || previous.rev !== node.rev) this.designRevision++;
     } else if (this.designNodes.delete(node.id)) this.designRevision++;
+  }
+
+  private addPageNode(node: CanvasNode, order: number, moved = false) {
+    let page = this.pageMembership.get(node.pageId);
+    if (!page) this.pageMembership.set(node.pageId, page = { orderById: new Map(), needsSort: false });
+    page.needsSort ||= moved && page.orderById.size > 0;
+    page.orderById.set(node.id, order);
+  }
+
+  private removePageNode(node: CanvasNode) {
+    const { orderById } = this.pageMembership.get(node.pageId)!;
+    const order = orderById.get(node.id)!;
+    orderById.delete(node.id);
+    if (!orderById.size) this.pageMembership.delete(node.pageId);
+    this.pageCache.delete(node.pageId);
+    return order;
   }
 
   private forgetNode(id: string) {
     if (this.coverNodeId === id) this.coverNodeId = null;
+    const node = this.nodes.get(id);
+    if (node) this.removePageNode(node);
     this.nodes.delete(id);
     this.forgetSource(id);
     this.heights.delete(id);
     this.visibleSources.delete(id);
+    this.dependencies.delete(id);
+    this.tokenIds.delete(id);
     this.wanted.delete(id);
     this.inflight.delete(id);
     this.agentActivity.delete(id);
@@ -404,11 +588,13 @@ export class Room {
     this.appeared.delete(id);
     this.approvals.delete(id);
     if (this.designNodes.delete(id)) this.designRevision++;
+    return !!node;
   }
 
   private forgetPage(pageId: string) {
     this.pages = this.pages.filter((page) => page.id !== pageId);
-    for (const node of this.nodes.values()) if (node.pageId === pageId) this.forgetNode(node.id);
+    for (const id of this.pageMembership.get(pageId)?.orderById.keys() ?? []) this.forgetNode(id);
+    this.pageCache.delete(pageId);
   }
 
   /** What live frames render with: the library's design system overridden by this file's (stable object until it changes). */
@@ -418,16 +604,36 @@ export class Room {
     const src = (n: CanvasNode) => this.sources.get(n.id)?.source;
     const design = mergeDesignSystems(this.library?.design, {
       tokens: own.filter((n) => n.kind === "tokens").map(src).filter(Boolean).join("\n"),
-      components: own.filter((n) => n.kind === "component" && src(n) !== undefined).map((n) => ({ tag: componentTag(n.name), html: src(n)! })),
+      // Even an unloaded local definition shadows a library definition of the same name.
+      components: own.filter((n) => n.kind === "component").map((n) => {
+        const definition = { tag: componentTag(n.name), html: src(n) ?? "" };
+        this.componentIds.set(definition, n.id);
+        return definition;
+      }),
     });
     this.designCache = { revision: this.designRevision, design };
     return design;
   }
 
   setHeight(id: string, h: number) {
-    if (this.heights.get(id) === h) return;
-    this.heights.set(id, h);
-    this.changedData();
+    this.setHeights([[id, h]]);
+  }
+
+  setHeights(measurements: Iterable<[string, number]>) {
+    const changed = new Set<string>();
+    for (const [id, h] of measurements) {
+      const node = this.nodes.get(id);
+      if (!node || this.heights.get(id) === h || !Number.isFinite(h) || h <= 0) continue;
+      const previous = this.heightOf(node);
+      this.heights.set(id, h);
+      if (this.heightOf(node) !== previous) changed.add(node.pageId);
+    }
+    if (!changed.size) return;
+    for (const id of changed) {
+      const page = this.pageCache.get(id);
+      if (page) this.pageCache.set(id, { nodes: page.nodes });
+    }
+    this.dataRevision++;
     this.emit();
   }
 
@@ -529,12 +735,21 @@ export class Room {
   // ---- helpers ---------------------------------------------------------------
 
   pageNodes(pageId: string) {
+    return this.pageSnapshot(pageId).nodes;
+  }
+
+  /** Replaced when a page's node metadata or live measurements change. */
+  pageSnapshot(pageId: string): PageSnapshot {
     const cached = this.pageCache.get(pageId);
     if (cached) return cached;
-    const out: CanvasNode[] = [];
-    for (const n of this.nodes.values()) if (n.pageId === pageId) out.push(n);
-    this.pageCache.set(pageId, out);
-    return out;
+    const members = this.pageMembership.get(pageId);
+    if (members?.needsSort) {
+      members.orderById = new Map([...members.orderById].sort((a, b) => a[1] - b[1]));
+      members.needsSort = false;
+    }
+    const page = { nodes: Array.from(members?.orderById.keys() ?? [], (id) => this.nodes.get(id)!) };
+    this.pageCache.set(pageId, page);
+    return page;
   }
 
   heightOf(n: CanvasNode) {

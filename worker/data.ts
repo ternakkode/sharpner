@@ -29,17 +29,31 @@ export const workspaceFiles = (env: Env, workspaceId: string) =>
 
 const FILE_COLS = `f.id, f.workspace_id, f.name, f.library_id, f.created_at, f.updated_at`;
 
+const MEMBER_FILES = `FROM files f JOIN workspaces w ON w.id = f.workspace_id
+  JOIN members m ON m.workspace_id = f.workspace_id AND m.user_id = ?`;
+
 /** Returns the file only if the user is a member of its workspace. */
 export const fileFor = (env: Env, userId: string, fileId: string) =>
-  env.DB.prepare(`SELECT ${FILE_COLS} FROM files f JOIN workspaces w ON w.id = f.workspace_id
-    JOIN members m ON m.workspace_id = f.workspace_id AND m.user_id = ?
-    WHERE f.id = ?`)
+  env.DB.prepare(`SELECT ${FILE_COLS} ${MEMBER_FILES} WHERE f.id = ?`)
     .bind(userId, fileId).first<FileRow>();
 
 export const filesFor = (env: Env, userId: string) =>
-  env.DB.prepare(`SELECT ${FILE_COLS} FROM files f JOIN workspaces w ON w.id = f.workspace_id
-    JOIN members m ON m.workspace_id = f.workspace_id AND m.user_id = ? ORDER BY f.updated_at DESC`)
+  env.DB.prepare(`SELECT ${FILE_COLS} ${MEMBER_FILES} ORDER BY f.updated_at DESC`)
     .bind(userId).all<FileRow>().then((r) => r.results);
+
+/** One member-scoped read for the file, its workspace and the other library candidates. */
+export async function fileDetailsFor(env: Env, userId: string, fileId: string) {
+  const row = await env.DB.prepare(`SELECT ${FILE_COLS}, w.name AS workspaceName, m.role, f.share_token AS shareToken,
+    (SELECT json_group_array(json_object('id', id, 'name', name)) FROM (
+      SELECT id, name FROM files WHERE workspace_id = f.workspace_id AND id != f.id ORDER BY name
+    )) AS others
+    ${MEMBER_FILES} WHERE f.id = ?`)
+    .bind(userId, fileId).first<FileRow & { workspaceName: string; role: WorkspaceRow["role"]; shareToken: string | null; others: string }>();
+  if (!row) return null;
+  const { workspaceName, role, shareToken, others, ...file } = row;
+  const files = JSON.parse(others) as { id: string; name: string }[];
+  return { file, workspace: { id: file.workspace_id, name: workspaceName, role }, files, shareToken };
+}
 
 /** A file shared by link, with its workspace's name for the viewer's header. */
 export const sharedFile = (env: Env, token: string) =>

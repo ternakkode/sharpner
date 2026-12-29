@@ -1,15 +1,18 @@
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 
-/** Whether a media query matches, kept in sync with the viewport. */
+/** Subscribe once per breakpoint, including through rapid camera updates. */
 export function useMediaQuery(query: string) {
-  return useSyncExternalStore(
-    (onChange) => {
-      const media = matchMedia(query);
-      media.addEventListener("change", onChange);
-      return () => media.removeEventListener("change", onChange);
-    },
-    () => matchMedia(query).matches,
-  );
+  const { subscribe, snapshot } = useMemo(() => {
+    const media = matchMedia(query);
+    return {
+      subscribe(changed: () => void) {
+        media.addEventListener("change", changed);
+        return () => media.removeEventListener("change", changed);
+      },
+      snapshot: () => media.matches,
+    };
+  }, [query]);
+  return useSyncExternalStore(subscribe, snapshot);
 }
 
 /** Wide enough for centred dialogs and anchored popovers; narrower screens get bottom sheets. */

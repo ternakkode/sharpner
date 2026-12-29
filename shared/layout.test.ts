@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AUTO_GAP, AUTO_ROW_GAP, AUTO_ROW_WIDTH, balancedStarts, CATALOG_COLUMN_GAP, CATALOG_GAP, CATALOG_GUTTER, CATALOG_TALL, CATALOG_PAD, CATALOG_ROW_GAP, catalogLabels, catalogSectionIds, FLOW_TILE_ASPECT, layoutHeight, layoutRects, type Rect, SECTION_GAP, SECTION_PAD, sectionColumns, TABLE_HEAD, TABLE_PAD_X, TABLE_PAD_Y, tileFlows, tileSections } from "./layout";
+import { AUTO_GAP, AUTO_ROW_GAP, AUTO_ROW_WIDTH, balancedStarts, CATALOG_COLUMN_GAP, CATALOG_GAP, CATALOG_GUTTER, CATALOG_TALL, CATALOG_PAD, CATALOG_ROW_GAP, catalogLabels, catalogSectionIds, FLOW_TILE_ASPECT, indexLayoutRects, layoutHeight, layoutRects, layoutSnapshot, rectOverlaps, type Rect, SECTION_GAP, SECTION_PAD, sectionColumns, TABLE_HEAD, TABLE_PAD_X, TABLE_PAD_Y, tileFlows, tileSections } from "./layout";
 import type { CanvasNode } from "./types";
 import { PACK_GAP, SPEC_TIER } from "./layout";
 import { CELL_PAD_X, type Specimen } from "./catalog-specimens";
@@ -90,6 +90,13 @@ describe("component catalogs", () => {
     expect(balancedStarts(Array(40).fill(120), 3, 64)).toEqual([0, 14, 27]);
     expect(balancedStarts([100, 100, 100, 300], 2, 10)).toEqual([0, 3]);
     expect(balancedStarts([50, 50, 50], 3, 0)).toEqual([0, 1, 2]);
+  });
+
+  it("balances uneven runs across tied tallest columns before preferring the shorter last run", () => {
+    const heights = [130, 80, 900, 60, 55, 120, 700, 400, 560];
+    expect(balancedStarts(heights, 3, 20)).toEqual([0, 3, 7]);
+    expect(balancedStarts(heights, 4, 20)).toEqual([0, 2, 4, 7]);
+    expect(balancedStarts(heights, 5, 20)).toEqual([0, 2, 4, 7, 8]);
   });
 
   it("sets out a family named Family/Row/Column as a ruled table with headers in place of specimen labels", () => {
@@ -407,3 +414,38 @@ describe("automatic sections", () => {
 });
 
 
+
+describe("cached page geometry", () => {
+  it("reuses columns for live heights and invalidates them on stored layout changes", () => {
+    const frames = Array.from({ length: 20 }, (_, i) => [
+      section(`flow-${i}`, { order: i }),
+      node(`screen-${i}`, { parentId: `flow-${i}`, height: null, measuredHeight: 450 + 30 * i }),
+    ]).flat();
+    const initial = layoutSnapshot(frames, layoutHeight);
+    const updated = frames.map((f) => ({ ...f, thumbHi: "/fresh.webp" }));
+    const preview = layoutSnapshot(updated, layoutHeight, initial);
+    expect(preview.rects).toBe(initial.rects);
+    const measure = (f: CanvasNode) => f.id === "screen-0" ? 3500 : layoutHeight(f);
+    const live = layoutSnapshot(updated, measure, preview);
+    expect(live.flowColumns).toBe(initial.flowColumns);
+    expect(live.rects).toEqual(layoutRects(updated, measure));
+    const resized = updated.map((f) => f.id === "screen-0" ? { ...f, width: 900 } : f);
+    const changed = layoutSnapshot(resized, measure, live);
+    expect(changed.rects).toEqual(layoutRects(resized, measure));
+    expect(changed.rects.get("screen-0")?.w).toBe(900);
+  });
+
+  it("returns the same ordered visible nodes as a scan, including offscreen playback after a preview update", () => {
+    const nodes = Array.from({ length: 513 }, (_, i) => node(String(i)));
+    const rects = new Map(nodes.map((n, i) => [n.id, { x: (i % 23) * 100, y: (i % 11) * 200, w: 100, h: 150 }]));
+    const index = indexLayoutRects(nodes, rects);
+    const latest = nodes.map((n) => ({ ...n, rev: 2 }));
+    const refreshed = index.withNodes(latest);
+    for (const left of [-600, 0, 100, 495, 1780, 4000]) {
+      const view = { left, right: left + 500, top: 200, bottom: 800 };
+      const visible = (n: CanvasNode) => n.id === "0" || rectOverlaps(rects.get(n.id)!, view);
+      expect(index.query(view, "0")).toEqual(nodes.filter(visible));
+      expect(refreshed.query(view, "0")).toEqual(latest.filter(visible));
+    }
+  });
+});

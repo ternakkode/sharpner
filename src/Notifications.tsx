@@ -38,22 +38,30 @@ export function NotificationBell({ className, size = "icon", side = "bottom", on
         <h2 className="dock-panel-title">Mentions{unread > 0 && <span className="dock-panel-count" aria-label={`${unread} unread`}>{unread}</span>}</h2>
         {unread > 0 && <Button variant="ghost" size="sm" onClick={() => void markNotificationsRead({})}>Mark all read</Button>}
       </div>
-      <div className="notification-list">
-        {!loaded ? <p className="comment-hint notification-empty" role="status">Loading…</p>
-          : notifications.length === 0 ? <div className="comments-empty notification-empty">
-            <IconAt aria-hidden /><p>No mentions yet</p>
-            <span>When someone tags you with @ in a comment, it shows up here with what they said.</span>
-          </div>
-          : notifications.map((n) => <button key={n.id} className={cn("notification-item", n.readAt === null && "unread")} onClick={() => go(n)}>
-            <Avatar id={n.actor.id} name={n.actor.name} src={n.actor.avatar} agent={n.actor.agent} />
-            <span className="notification-text">
-              <span className="notification-title"><strong>{n.actor.name}</strong> mentioned you in <strong>{n.fileName}</strong></span>
-              <span className="notification-quote">{n.excerpt}</span>
-              <span className="notification-meta">#{n.threadNumber} · {n.location} · {timeAgo(n.createdAt)}</span>
-            </span>
-            {n.readAt === null && <span className="notification-dot" aria-label="Unread" role="img" />}
-          </button>)}
-      </div>
+      <NotificationList notifications={notifications} loaded={loaded} onSelect={go} />
     </PopoverContent>
   </Popover>;
+}
+
+function NotificationList({ notifications, loaded, onSelect }: {
+  notifications: MentionNotification[]; loaded: boolean; onSelect: (notification: MentionNotification) => void;
+}) {
+  return (
+    <div className="notification-list">
+      {!loaded ? <p className="comment-hint notification-empty" role="status">Loading…</p>
+        : notifications.length === 0 ? <div className="comments-empty notification-empty">
+          <IconAt aria-hidden /><p>No mentions yet</p>
+          <span>When someone tags you with @ in a comment, it shows up here with what they said.</span>
+        </div>
+        : notifications.map((n) => <button key={n.id} className={cn("notification-item", n.readAt === null && "unread")} onClick={() => onSelect(n)}>
+          <Avatar id={n.actor.id} name={n.actor.name} src={n.actor.avatar} agent={n.actor.agent} />
+          <span className="notification-text">
+            <span className="notification-title"><strong>{n.actor.name}</strong> mentioned you in <strong>{n.fileName}</strong></span>
+            <span className="notification-quote">{n.excerpt}</span>
+            <span className="notification-meta">#{n.threadNumber} · {n.location} · {timeAgo(n.createdAt)}</span>
+          </span>
+          {n.readAt === null && <span className="notification-dot" aria-label="Unread" role="img" />}
+        </button>)}
+    </div>
+  );
 }

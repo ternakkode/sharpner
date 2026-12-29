@@ -61,6 +61,17 @@ describe("canvas render plan", () => {
     expect(result.domFrames[1]!.visibleArea).toBe(0);
   });
 
+  it("shows a current preview at the edge until enough of the frame comes into view", () => {
+    const edge = node("edge", { x: 960, width: 1200, height: 900 });
+    const stale = node("stale", { y: 790, thumbRev: 1, rev: 2 });
+    const large = node("detail", { width: 8000, height: 9000 });
+    const opening = plan([edge, stale, large]);
+    expect(ids(opening.domFrames)).toEqual(["edge", "stale", "detail"]);
+    expect(opening.liveIds).toEqual(new Set(["detail", "stale"]));
+    expect(plan([edge], { camera: { x: -300, y: 0, z: 1 } }).liveIds.has("edge")).toBe(true);
+    expect(plan([edge], { interactionId: edge.id }).liveIds.has("edge")).toBe(true);
+  });
+
   it("budgets frames with and without previews separately, preferring visible area", () => {
     const frames = Array.from({ length: 8 }, (_, i) => node(`preview-${i}`, { height: 400 + i }));
     const missing = Array.from({ length: 15 }, (_, i) => node(`missing-${i}`, { thumbHi: null }));

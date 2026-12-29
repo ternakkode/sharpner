@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { layoutHeight, layoutRects } from "../shared/layout";
 import { emptyBrand, type CanvasNode } from "../shared/types";
 
 const mocks = vi.hoisted(() => ({ fileFor: vi.fn(), apply: vi.fn(), nodes: vi.fn(), own: vi.fn(), screenshot: vi.fn() }));
@@ -6,9 +7,13 @@ vi.mock("./member", () => ({ MEMBER: { id: "alice", login: "alice", name: "Alice
 vi.mock("./data", async (original) => ({ ...await original<typeof import("./data")>(), fileFor: mocks.fileFor,
   room: () => ({
     brand: async () => emptyBrand(), catalog: async () => ({ brand: emptyBrand(), pageId: null, primitives: [], tokenSheets: 0 }),
-      apply: mocks.apply, nodes: mocks.nodes, screenshotNodes: mocks.screenshot,
+    apply: mocks.apply, screenshotNodes: mocks.screenshot,
+    nodes: async (ids?: string[]) => (await mocks.nodes()).filter((node: CanvasNode) => !ids || ids.includes(node.id)),
     node: async (id: string) => (await mocks.nodes()).find((node: CanvasNode) => node.id === id),
     outline: async () => [{ id: "page", name: "Feature", sort: 0, nodes: await mocks.nodes() }],
+    nodeLayout: async () => ({
+      rects: layoutRects(await mocks.nodes(), layoutHeight), approvals: [],
+    }),
     pages: async () => [{ id: "page", name: "Feature", sort: 0 }], peers: async () => [],
     cover: async () => ({ nodeId: null, url: null }), agentActivity: async () => {}, instances: async () => [], approvals: async () => [],
     designSystem: async () => ({ tokens: '@theme { --color-primary: blue; } .dark {} [data-theme="UwU"] {}', components: [], library: null }),

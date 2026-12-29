@@ -30,7 +30,7 @@ function fixture() {
   const db = new DatabaseSync(":memory:");
   databases.push(db);
   db.exec("PRAGMA foreign_keys = ON");
-  for (const name of ["0001_init.sql", "0002_clerk_accounts.sql", "0007_single_member.sql"]) db.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
+  for (const name of ["0001_init.sql", "0002_clerk_accounts.sql", "0003_file_share_links.sql", "0007_single_member.sql"]) db.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
   db.exec(`
     INSERT INTO workspaces (id, name, created_at) VALUES ('private_workspace', 'Private', 1);
     INSERT INTO files (id, workspace_id, name, cover, library_id, created_by, created_at, updated_at) VALUES
@@ -51,6 +51,19 @@ describe("workspace bootstrap", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ user, workspace, files: expectedFiles });
     expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("loads the file and only its workspace siblings in one member-scoped read", async () => {
+    const f = fixture();
+    f.db.exec("UPDATE files SET share_token = 'example' WHERE id = 'screens'");
+    const response = await f.request("/files/screens");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      user, workspace, shareToken: "example", files: [{ id: "library", name: "Library" }],
+      file: { id: "screens", name: "Screens", library_id: "library", workspace_id: workspace.id, created_at: 1, updated_at: 3 },
+    });
+    expect(f.prepare).toHaveBeenCalledTimes(1);
+    expect((await f.request("/files/private")).status).toBe(404);
   });
 
   it("keeps detail refreshes identical while reading current files", async () => {

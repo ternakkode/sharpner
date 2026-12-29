@@ -41,6 +41,52 @@ beforeEach(() => {
 afterEach(() => { loader.dispose(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("canvas preview batches", () => {
+  it("bounds active decodes across cancellations and skips cancelled queued previews", async () => {
+    loader = new PreviewLoader({ decode, maxDecodes: 1 });
+    let finish!: (bitmap: ImageBitmap) => void;
+    decode.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    loader.prepare([url(1), url(2), url(3)]);
+    const done = vi.fn();
+    const first = loader.load(image(), url(1), done);
+    const second = loader.load(image(), url(2), done);
+    loader.load(image(), url(3), done);
+    await vi.advanceTimersByTimeAsync(10);
+    first();
+    second();
+    expect(decode).toHaveBeenCalledTimes(1);
+    const late = new Bitmap("late");
+    finish(late as unknown as ImageBitmap);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(late.close).toHaveBeenCalledOnce();
+    expect(decode).toHaveBeenCalledTimes(2);
+    expect(done).toHaveBeenCalledOnce();
+    expect(done.mock.calls[0]![0].data).toBe(nameOf(url(3)));
+  });
+
+  it("decodes binary slices by name and retries only a missing item", async () => {
+    fetcher.mockResolvedValueOnce(new Response("oneafter", { headers: { "x-sharpner-preview-lengths": "3,0,5" } }));
+    loader.prepare([url(3), url(2), url(1)]);
+    const missing = image(), first = vi.fn(), last = vi.fn();
+    loader.load(image(), url(3), last);
+    loader.load(missing, url(2), ignore);
+    loader.load(image(), url(1), first);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(String(fetcher.mock.calls[0]![0])).toContain("version=2");
+    expect(first.mock.calls[0]![0].data).toBe("one");
+    expect(last.mock.calls[0]![0].data).toBe("after");
+    expect(missing.src).toBe(url(2));
+  });
+
+  it("falls back to the individual image on a truncated binary batch", async () => {
+    fetcher.mockResolvedValueOnce(new Response("short", { headers: { "x-sharpner-preview-lengths": "8" } }));
+    loader.prepare([url(1)]);
+    const img = image();
+    loader.load(img, url(1), ignore);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(decode).not.toHaveBeenCalled();
+    expect(img.src).toBe(url(1));
+  });
+
   it("batches new theme-pair names together with legacy previews", async () => {
     const themed=url(2).replace("-1-lo.webp",`-2-${"a".repeat(64)}-lo.webp`);
     loader.prepare([url(1),themed]);

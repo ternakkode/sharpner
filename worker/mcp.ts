@@ -240,14 +240,25 @@ function buildServer(env: Env, origin: string) {
   }, async ({ fileId }) => {
     const { file, stub } = await access(fileId);
     const outline = await stub.outline();
-    const pages = outline.map((p) => ({
-      id: p.id, name: p.name, description: p.description ?? "", ...(p.kind && { kind: p.kind }),
-      designs: p.nodes.filter((n) => n.kind !== "section").length,
-      sections: p.nodes.filter((n) => n.kind === "section").map((s) => ({
-        id: s.id, name: s.name, description: s.description ?? "", parentId: s.parentId,
-        designs: p.nodes.filter((n) => n.parentId === s.id && n.kind !== "section").length,
-      })),
-    }));
+    const pages = outline.map((p) => {
+      const designsByParent = new Map<string, number>();
+      const sections: CanvasNode[] = [];
+      let designs = 0;
+      for (const node of p.nodes) {
+        if (node.kind === "section") sections.push(node);
+        else {
+          designs++;
+          if (node.parentId) designsByParent.set(node.parentId, (designsByParent.get(node.parentId) ?? 0) + 1);
+        }
+      }
+      return {
+        id: p.id, name: p.name, description: p.description ?? "", ...(p.kind && { kind: p.kind }),
+        designs,
+        sections: sections.map((s) => ({
+          id: s.id, name: s.name, description: s.description ?? "", parentId: s.parentId, designs: designsByParent.get(s.id) ?? 0,
+        })),
+      };
+    });
     const undescribed = pages.some((p) => !p.description || p.sections.some((s) => !s.description));
     return json({ id: file.id, name: file.name, libraryFileId: file.library_id, pages,
       ...(undescribed ? { hint: "Some pages or sections have no description. When you create or reorganize one, describe it with update_page or update_nodes." } : {}) });
@@ -259,11 +270,11 @@ function buildServer(env: Env, origin: string) {
     annotations: { readOnlyHint: true },
   }, async ({ fileId, pageId }) => {
     const { file, stub } = await access(fileId);
-    const [all, cover, approvals] = await Promise.all([stub.outline(), stub.cover(), stub.approvals()]);
-    const outline = all.filter((p) => !pageId || p.id === pageId);
+    const [outline, cover, approvals] = await Promise.all([stub.outline(pageId), stub.cover(), stub.approvals(pageId)]);
     if (pageId && !outline.length) throw new Error(`Page ${pageId} not found`);
+    const approvalsByNode = new Map(approvals.map((approval) => [approval.nodeId, approval]));
     const pages = outline.map((p) => {
-      const rects = layoutRects(p.nodes, (n) => layoutHeight(n));
+      const rects = layoutRects(p.nodes, layoutHeight);
       return {
         id: p.id,
         name: p.name,
@@ -276,7 +287,7 @@ function buildServer(env: Env, origin: string) {
           ...(n.height == null && n.measuredHeight ? { renderedHeight: n.measuredHeight } : {}),
           ...(n.kind === "image" ? { src: abs(n.src) } : {}),
           ...(n.kind === "component" ? { tag: componentTag(n.name) } : {}),
-          ...designDates(n, approvals),
+          ...designDates(n, approvalsByNode.get(n.id)),
         })),
       };
     });
@@ -440,8 +451,7 @@ function buildServer(env: Env, origin: string) {
       return { id: crypto.randomUUID(), ...node };
     });
     await apply(created.map(({ id, ...node }) => ({ t: "node.put", id, node })));
-    const actual = (await stub.nodes()).filter((n) => n.pageId === page.id);
-    const rects = layoutRects(actual, (n) => layoutHeight(n));
+    const { rects } = await stub.nodeLayout(created.map((node) => node.id));
     return json({
       pageId: page.id,
       nodes: created.map((node) => ({
@@ -461,8 +471,8 @@ function buildServer(env: Env, origin: string) {
   }, async ({ fileId, nodeIds }) => {
     const { stub } = await access(fileId);
     const nodes = await Promise.all(nodeIds.map((id) => stub.node(id)));
-    const [all, approvals] = await Promise.all([stub.nodes(), stub.approvals()]);
-    const rects = layoutRects(all, (n) => layoutHeight(n));
+    const { rects, approvals } = await stub.nodeLayout(nodeIds);
+    const approvalsByNode = new Map(approvals.map((approval) => [approval.nodeId, approval]));
     await stub.agentActivity(actor, nodes.flatMap((n) => (n && n.kind !== "section" ? [n.id] : [])));
     return json(nodes.map((node, index) => {
       if (!node) return { id: nodeIds[index], error: "not found" };
@@ -477,7 +487,7 @@ function buildServer(env: Env, origin: string) {
         ...(node.kind === "image" ? { src: abs(node.src) } : { source: node.source }),
         ...(node.kind === "component" && node.description ? { description: node.description } : {}),
         ...(node.examples?.length ? { examples: node.examples } : {}),
-        ...designDates(node, approvals),
+        ...designDates(node, approvalsByNode.get(node.id)),
       };
     }));
   });
@@ -502,10 +512,10 @@ function buildServer(env: Env, origin: string) {
     },
   }, async ({ fileId, updates }) => {
     const { stub, apply } = await access(fileId);
-    const all = new Map((await stub.nodes()).map((node) => [node.id, node]));
-    const missing = updates.filter((update) => !all.has(update.nodeId)).map((update) => update.nodeId);
+    const nodes = new Map((await stub.nodes(updates.map((update) => update.nodeId))).map((node) => [node.id, node]));
+    const missing = updates.filter((update) => !nodes.has(update.nodeId)).map((update) => update.nodeId);
     if (missing.length) throw new Error(`Nodes not found: ${missing.join(", ")}`);
-    const unapprovable = updates.filter((u) => u.approved !== undefined && !approvable(all.get(u.nodeId)!)).map((u) => all.get(u.nodeId)!.name);
+    const unapprovable = updates.filter((u) => u.approved !== undefined && !approvable(nodes.get(u.nodeId)!)).map((u) => nodes.get(u.nodeId)!.name);
     if (unapprovable.length) throw new Error(`Only frames can be approved: ${unapprovable.join(", ")}`);
     const edits = updates.flatMap(({ nodeId, sectionId, approved: _approved, ...patch }) => {
       const node = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) as NodeInput;
@@ -622,8 +632,7 @@ const iso = (ms: number | null | undefined) => (ms == null ? null : new Date(ms)
 const approvalJson = (a: Approval) => ({ nodeId: a.nodeId, approvedAt: iso(a.approvedAt), approvedBy: a.approvedBy.name });
 
 /** When a node was created and last changed, and a frame's approval. Dates from before Sharpner recorded them are left out. */
-function designDates(node: Pick<CanvasNode, "id" | "kind" | "createdAt" | "changedAt">, approvals: Approval[]) {
-  const approval = approvals.find((a) => a.nodeId === node.id);
+function designDates(node: Pick<CanvasNode, "id" | "kind" | "createdAt" | "changedAt">, approval?: Approval) {
   return {
     ...(node.createdAt != null ? { createdAt: iso(node.createdAt) } : {}),
     ...(node.changedAt != null ? { changedAt: iso(node.changedAt) } : {}),
@@ -635,14 +644,19 @@ type RoomStub = ReturnType<typeof room>;
 
 /** The page new nodes go on: the section's page, else an explicit page, else what the user is viewing, else the first. */
 async function targetPage(stub: RoomStub, userId: string, pageId: string | undefined, sectionId: string | undefined) {
-  const [outline, peers] = await Promise.all([stub.outline(), stub.peers()]);
+  const [pages, sections, peers] = await Promise.all([
+    stub.pages(),
+    sectionId ? stub.nodes([sectionId]) : [],
+    pageId || sectionId ? [] : stub.peers(),
+  ]);
   if (sectionId) {
-    const page = outline.find((p) => p.nodes.some((n) => n.id === sectionId && n.kind === "section"));
+    const section = sections.find((n) => n.id === sectionId && n.kind === "section");
+    const page = pages.find((p) => p.id === section?.pageId);
     if (!page) throw new Error(`Section ${sectionId} not found`);
     return page;
   }
   const viewing = peers.find((p) => p.id === userId && !p.agent)?.pageId;
-  const page = pageId ? outline.find((p) => p.id === pageId) : outline.find((p) => p.id === viewing) ?? outline[0];
+  const page = pageId ? pages.find((p) => p.id === pageId) : pages.find((p) => p.id === viewing) ?? pages[0];
   if (!page) throw new Error(`Page ${pageId} not found`);
   return page;
 }

@@ -1,8 +1,8 @@
-export type ThumbnailRequest = { url: string; priority: number; pixels?: number };
+export type ThumbnailRequest = { url: string; priority: number; pixels?: number; resizeWidth?: number };
 /** A decoded preview: a bitmap from a preview batch, or an image element loaded from its own URL. */
 export type PreviewImage = ImageBitmap | HTMLImageElement;
 type Status = "queued" | "loading" | "ready" | "error";
-type Entry = { url: string; status: Status; image: PreviewImage | null; pixels: number; used: number; retryAt: number; cancel?: () => void };
+type Entry = { url: string; status: Status; image: PreviewImage | null; pixels: number; resizeWidth?: number; used: number; retryAt: number; cancel?: () => void };
 type Knowledge = { pixels: number; retryAt: number };
 type Options = {
   maxEntries?: number;
@@ -11,7 +11,7 @@ type Options = {
   createImage?: () => HTMLImageElement;
   now?: () => number;
   /** Loads `url` into `image`, or hands back an already decoded bitmap. Returns a cancel. */
-  loadImage?: (image: HTMLImageElement, url: string, decoded: (bitmap: ImageBitmap) => void) => () => void;
+  loadImage?: (image: HTMLImageElement, url: string, decoded: (bitmap: ImageBitmap) => void, resizeWidth?: number) => () => void;
   prepareImages?: (urls: string[]) => void;
 };
 const DEFAULT_PIXELS = 256 * 256;
@@ -44,12 +44,16 @@ export class ThumbnailCache {
   private readonly prepareImages: Options["prepareImages"];
   private requests: ThumbnailRequest[] = [];
   private desired = new Set<string>();
+  private queue: Entry[] = [];
+  private nextQueued = 0;
   private active = 0;
+  private nextRetry = Infinity;
+  private loadRevision = 0;
   private clock = 0;
   private disposed = false;
   private pumping = false;
 
-  constructor(private changed: () => void, options: Options = {}) {
+  constructor(private changed: (url?: string) => void, options: Options = {}) {
     this.maxEntries = Math.max(1, options.maxEntries ?? 600);
     this.maxPixels = Math.max(1, options.maxPixels ?? 16 * 1024 * 1024);
     this.maxConcurrent = Math.max(1, options.maxConcurrent ?? 16);
@@ -66,13 +70,21 @@ export class ThumbnailCache {
       const existing = unique.get(request.url);
       if (request.url && (!existing || request.priority > existing.priority)) unique.set(request.url, request);
     }
-    this.requests = [...unique.values()].sort((a, b) => b.priority - a.priority || a.url.localeCompare(b.url)).slice(0, this.maxEntries * 4);
+    const ordered = [...unique.values()].sort((a, b) => b.priority - a.priority || a.url.localeCompare(b.url)).slice(0, this.maxEntries * 4);
+    if (!this.retryDue && ordered.length === this.requests.length && ordered.every((request, i) => {
+      const previous = this.requests[i]!;
+      return request.url === previous.url && request.pixels === previous.pixels;
+    })) return;
+    this.requests = ordered;
     this.reconcile();
-    this.prepareImages?.([...this.desired]);
     this.pump();
   }
 
   has(url: string) { return this.desired.has(url); }
+
+  get revision() { return this.loadRevision; }
+  get retryDue() { return this.nextRetry !== Infinity && this.nextRetry <= this.now(); }
+  get loading() { return this.active > 0 || this.nextQueued < this.queue.length; }
 
   get(url: string): PreviewImage | null {
     if (!this.desired.has(url)) return null;
@@ -83,18 +95,16 @@ export class ThumbnailCache {
   }
 
   get stats() {
-    let decodedPixels = 0, queued = 0;
-    for (const entry of this.entries.values()) {
-      if (entry.status === "ready") decodedPixels += entry.pixels;
-      if (entry.status === "queued") queued++;
-    }
-    return { entries: this.entries.size, admitted: this.desired.size, loading: this.active, queued, decodedPixels };
+    let decodedPixels = 0;
+    for (const entry of this.entries.values()) if (entry.status === "ready") decodedPixels += entry.pixels;
+    return { entries: this.entries.size, admitted: this.desired.size, loading: this.active, queued: this.queue.length - this.nextQueued, decodedPixels };
   }
 
   dispose() {
     this.disposed = true;
     for (const entry of this.entries.values()) this.release(entry);
     this.entries.clear(); this.knowledge.clear(); this.desired.clear(); this.requests = [];
+    this.queue = []; this.nextQueued = 0;
     this.changed = () => {};
   }
 
@@ -107,44 +117,56 @@ export class ThumbnailCache {
     let pixels = 0;
     const admitted: ThumbnailRequest[] = [];
     for (const request of this.requests) {
+      if (admitted.length >= this.maxEntries) break;
       const cost = this.cost(request);
-      if (admitted.length >= this.maxEntries || pixels + cost > this.maxPixels) continue;
+      if (pixels + cost > this.maxPixels) continue;
       pixels += cost;
       admitted.push(request);
     }
-    this.desired = new Set(admitted.map((request) => request.url));
+    const membershipChanged = admitted.length !== this.desired.size || admitted.some(({ url }) => !this.desired.has(url));
+    if (membershipChanged) this.desired = new Set(admitted.map((request) => request.url));
     // Pending work no longer needed by this viewport must not occupy a download slot.
     for (const [url, entry] of this.entries) if (!this.desired.has(url) && entry.status !== "ready") {
       this.release(entry); this.entries.delete(url);
     }
     const spare = [...this.entries.values()].filter((entry) => !this.desired.has(entry.url)).sort((a, b) => b.used - a.used);
+    // Keep a small return path after a pan. One dense overview must not leave the
+    // entire decoded pixel budget resident while the viewer reads a single screen.
     let count = admitted.length;
+    const retainedLimit = Math.min(this.maxPixels, pixels + Math.max(DEFAULT_PIXELS, Math.ceil(this.maxPixels / 4)));
     for (const entry of spare) {
-      if (count < this.maxEntries && pixels + entry.pixels <= this.maxPixels) { count++; pixels += entry.pixels; }
+      if (count < this.maxEntries && pixels + entry.pixels <= retainedLimit) { count++; pixels += entry.pixels; }
       else { this.release(entry); this.entries.delete(entry.url); }
     }
+    const now = this.now();
+    this.nextRetry = Infinity;
+    this.queue = [];
+    this.nextQueued = 0;
     for (const request of admitted) {
       let entry = this.entries.get(request.url);
       const retryAt = this.knowledge.get(request.url)?.retryAt ?? 0;
       if (!entry) {
-        entry = { url: request.url, status: retryAt > this.now() ? "error" : "queued", image: null, pixels: this.cost(request), used: ++this.clock, retryAt };
+        entry = { url: request.url, status: retryAt > now ? "error" : "queued", image: null, pixels: this.cost(request), resizeWidth: request.resizeWidth, used: ++this.clock, retryAt };
         this.entries.set(request.url, entry);
-      } else if (entry.status === "error" && entry.retryAt <= this.now()) entry.status = "queued";
+      } else if (entry.status === "error" && entry.retryAt <= now) entry.status = "queued";
+      if (entry.status === "error") this.nextRetry = Math.min(this.nextRetry, entry.retryAt);
+      if (entry.status === "queued") this.queue.push(entry);
     }
     // Retain costs/errors for the current candidate set, so a rejected large image cannot restart
     // on every paint. Forget old metadata as the viewport moves; ready entries carry their own cost.
-    const current = new Set(this.requests.map((request) => request.url));
-    for (const url of this.knowledge.keys()) if (this.knowledge.size > this.maxEntries * 4 && !current.has(url)) this.knowledge.delete(url);
+    if (this.knowledge.size > this.maxEntries * 4) {
+      const current = new Set(this.requests.map((request) => request.url));
+      for (const url of this.knowledge.keys()) if (this.knowledge.size > this.maxEntries * 4 && !current.has(url)) this.knowledge.delete(url);
+    }
+    if (membershipChanged) this.prepareImages?.([...this.desired]);
   }
 
   private pump() {
     if (this.disposed || this.pumping) return;
     this.pumping = true;
     try {
-      for (const request of this.requests) {
-        if (this.active >= this.maxConcurrent) break;
-        const entry = this.entries.get(request.url);
-        if (!this.desired.has(request.url) || entry?.status !== "queued") continue;
+      while (this.active < this.maxConcurrent && this.nextQueued < this.queue.length) {
+        const entry = this.queue[this.nextQueued++]!;
         entry.status = "loading";
         this.active++;
         try {
@@ -153,7 +175,7 @@ export class ThumbnailCache {
           image.fetchPriority = "low";
           image.onload = () => this.decodeElement(entry, image);
           image.onerror = () => this.settle(entry, null);
-          entry.cancel = this.loadImage(image, entry.url, (bitmap) => this.settle(entry, bitmap));
+          entry.cancel = this.loadImage(image, entry.url, (bitmap) => this.settle(entry, bitmap), entry.resizeWidth);
         } catch { this.settle(entry, null); }
       }
     } finally { this.pumping = false; }
@@ -182,17 +204,24 @@ export class ThumbnailCache {
     }
     const { width, height } = image ? previewSize(image) : { width: 0, height: 0 };
     const pixels = width * height;
+    const previousPixels = entry.pixels;
     if (image && Number.isFinite(pixels) && pixels > 0) {
       entry.status = "ready"; entry.pixels = pixels; entry.retryAt = 0;
+      // A completed bitmap no longer needs the loader's detached image and cancellation closure.
+      if (!("naturalWidth" in image)) entry.cancel = undefined;
     } else {
       entry.status = "error"; entry.retryAt = this.now() + RETRY_MS;
       this.release(entry);
     }
     this.knowledge.delete(entry.url);
     this.knowledge.set(entry.url, { pixels: entry.pixels, retryAt: entry.retryAt });
-    this.reconcile();
+    if (entry.status === "error") this.nextRetry = Math.min(this.nextRetry, entry.retryAt);
+    const admitted = this.desired;
+    if (entry.pixels !== previousPixels || this.retryDue) this.reconcile();
     this.pump();
-    this.changed();
+    this.loadRevision++;
+    // A changed working set may have evicted other images anywhere on the page.
+    this.changed(admitted === this.desired ? entry.url : undefined);
   }
 
   private release(entry: Entry) {

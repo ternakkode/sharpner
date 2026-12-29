@@ -52,29 +52,36 @@ export function tileFlows(sizes: readonly { w: number; h: number }[], gap: numbe
   if (starts && starts[0] === 0 && starts.every((start, i) => start < sizes.length && (!i || start > starts[i - 1]!))) {
     return { ...tileColumns(sizes, starts, gap, rowGap), starts };
   }
-  const heights = sizes.map((s) => s.h);
+  const splitAt = columnSplits(sizes.map((s) => s.h), rowGap);
   const skew = (b: { w: number; h: number }) => Math.abs(Math.log(b.w / Math.max(1, b.h) / FLOW_TILE_ASPECT));
-  let best = { ...tileColumns(sizes, [0], gap, rowGap), starts: [0] as readonly number[] };
-  // More columns make a run wider and shorter, so the search stops once a run is wider than the target.
+  let bestStarts = [0];
+  let best = tileColumns(sizes, bestStarts, gap, rowGap, false);
+  // Score trial columns without allocating one offset per member on each attempt.
   for (let columns = 2; columns <= sizes.length && best.w / Math.max(1, best.h) < FLOW_TILE_ASPECT; columns++) {
-    const split = balancedStarts(heights, columns, rowGap), next = { ...tileColumns(sizes, split, gap, rowGap), starts: split };
+    const split = splitAt(columns), next = tileColumns(sizes, split, gap, rowGap, false);
     if (skew(next) >= skew(best)) break;
     best = next;
+    bestStarts = split;
   }
-  return best;
+  return { ...tileColumns(sizes, bestStarts, gap, rowGap), starts: bestStarts };
 }
 
 /** Stacks each run of `sizes` that begins at one of `starts` into a column, columns left to right. */
-function tileColumns(sizes: readonly { w: number; h: number }[], starts: readonly number[], gap: number, rowGap: number) {
+function tileColumns(sizes: readonly { w: number; h: number }[], starts: readonly number[], gap: number, rowGap: number, place = true) {
   const offsets: { x: number; y: number }[] = [];
   let x = 0, h = 0;
-  starts.forEach((start, c) => {
-    const column = sizes.slice(start, starts[c + 1] ?? sizes.length);
-    let y = 0;
-    for (const s of column) { offsets.push({ x, y }); y += s.h + rowGap; }
+  for (let c = 0; c < starts.length; c++) {
+    const end = starts[c + 1] ?? sizes.length;
+    let y = 0, width = 0;
+    for (let i = starts[c]!; i < end; i++) {
+      const size = sizes[i]!;
+      if (place) offsets.push({ x, y });
+      y += size.h + rowGap;
+      width = Math.max(width, size.w);
+    }
     h = Math.max(h, y - rowGap);
-    x += Math.max(...column.map((s) => s.w)) + gap;
-  });
+    x += width + gap;
+  }
   return { offsets, w: x - gap, h };
 }
 
@@ -110,6 +117,14 @@ const EMPTY_SECTION = { w: 480, h: 280 };
 export const layoutHeight = (f: CanvasNode, live?: Map<string, number>) =>
   f.height ?? live?.get(f.id) ?? f.measuredHeight ?? Math.round(f.width * 0.625);
 
+/** Metadata that controls stored positions, column splits and catalog labels.
+ * The caller separately compares live heights with the last painted rectangles. */
+function sameLayoutInputs(a: CanvasNode, b: CanvasNode) {
+  return a === b || (a.id === b.id && a.pageId === b.pageId && a.kind === b.kind && a.parentId === b.parentId &&
+    a.order === b.order && a.name === b.name && a.description === b.description && a.width === b.width &&
+    a.specimen === b.specimen && layoutHeight(a) === layoutHeight(b));
+}
+
 /**
  * Canvas rectangles for a page's nodes. Every position comes from order and size: a section arranges its children
  * inside its padding, and the page arranges its top-level nodes from the origin the same way. Stored x/y are ignored.
@@ -117,10 +132,32 @@ export const layoutHeight = (f: CanvasNode, live?: Map<string, number>) =>
  * into another one, and every viewer and agent sees the same columns.
  */
 export function layoutRects(frames: CanvasNode[], heightOf: (f: CanvasNode) => number) {
+  return layoutSnapshot(frames, heightOf).rects;
+}
+
+type PageLayout = { frames: CanvasNode[]; rects: Map<string, Rect>; flowColumns: Map<string, readonly number[]> };
+
+/** A preview update may need new metadata only. A live height update needs
+ * new rectangles but can keep the column choices made from stored heights. */
+export function layoutSnapshot(frames: CanvasNode[], heightOf: (f: CanvasNode) => number, previous?: PageLayout): PageLayout {
+  if (previous && frames.length === previous.frames.length) {
+    let sameStored = true, sameHeights = true;
+    for (let i = 0; i < frames.length; i++) {
+      const node = frames[i]!;
+      if (!sameLayoutInputs(previous.frames[i]!, node)) { sameStored = false; break; }
+      if (node.kind !== "section" && heightOf(node) !== previous.rects.get(node.id)?.h) sameHeights = false;
+    }
+    if (sameStored) {
+      const flowColumns = previous.flowColumns;
+      const rects = sameHeights ? previous.rects : arrangePage(frames, heightOf, flowColumns);
+      return { frames, rects, flowColumns };
+    }
+  }
   const flowColumns = new Map<string, readonly number[]>();
   const stored = arrangePage(frames, (f) => layoutHeight(f), flowColumns);
-  if (frames.every((f) => f.kind === "section" || heightOf(f) === layoutHeight(f))) return stored;
-  return arrangePage(frames, heightOf, flowColumns);
+  const rects = frames.every((f) => f.kind === "section" || heightOf(f) === layoutHeight(f))
+    ? stored : arrangePage(frames, heightOf, flowColumns);
+  return { frames, rects, flowColumns };
 }
 
 /** Rects for `frames`. Flow runs use the columns in `flowColumns`, keyed by their first section, or record new ones there. */
@@ -129,12 +166,15 @@ function arrangePage(frames: CanvasNode[], heightOf: (f: CanvasNode) => number, 
   const ids = new Set(frames.map((f) => f.id));
   const rects = new Map<string, Rect>();
   const ordered = inOrder(frames);
-  const shift = (f: CanvasNode, dx: number, dy: number, seen = new Set<string>()) => {
-    if (seen.has(f.id)) return;
-    seen.add(f.id);
+  const shift = (f: CanvasNode, dx: number, dy: number, seen?: Set<string>) => {
+    if ((!dx && !dy) || seen?.has(f.id)) return;
     const r = rects.get(f.id);
     if (r) rects.set(f.id, { ...r, x: r.x + dx, y: r.y + dy });
-    for (const k of kids.get(f.id) ?? []) shift(k, dx, dy, seen);
+    const children = kids.get(f.id);
+    if (!children) return;
+    seen ??= new Set();
+    seen.add(f.id);
+    for (const k of children) shift(k, dx, dy, seen);
   };
   // A section with screens, at any depth, is a flow that reads left to right. Runs that hold flows tile toward a
   // landscape block; runs of other sections (catalogs, token sheets, groups of them) tile in about √n columns.
@@ -162,8 +202,9 @@ function arrangePage(frames: CanvasNode[], heightOf: (f: CanvasNode) => number, 
         const run = children.slice(i, end), sizes = inner.slice(i, end);
         let block: { offsets: { x: number; y: number }[]; w: number; h: number };
         if (run.some(hasScreens)) {
-          const tiled = tileFlows(sizes, gap, rowGap, flowColumns.get(child.id));
-          flowColumns.set(child.id, tiled.starts);
+          const starts = flowColumns.get(child.id);
+          const tiled = tileFlows(sizes, gap, rowGap, starts);
+          if (!starts) flowColumns.set(child.id, tiled.starts);
           block = tiled;
         } else block = tileSections(sizes, gap, rowGap);
         if (columns) { y += rowHeight + rowGap; x = 0; }
@@ -186,16 +227,18 @@ function arrangePage(frames: CanvasNode[], heightOf: (f: CanvasNode) => number, 
   /** Moves each child so its rect starts at its offset from `origin`. */
   const place = (children: CanvasNode[], inner: Rect[], offsets: { x: number; y: number }[], origin: number) =>
     children.forEach((child, i) => shift(child, origin + offsets[i]!.x - inner[i]!.x, origin + offsets[i]!.y - inner[i]!.y));
-  const rectOf = (f: CanvasNode, seen = new Set<string>()): Rect => {
+  const rectOf = (f: CanvasNode, seen?: Set<string>): Rect => {
     const cached = rects.get(f.id);
     if (cached) return cached;
     let r: Rect;
     if (f.kind !== "section") {
       r = { x: 0, y: 0, w: specimenWidth(f), h: heightOf(f) };
     } else {
-      seen.add(f.id);
-      const children = ordered((kids.get(f.id) ?? []).filter((k) => !seen.has(k.id)));
-      const inner = children.map((k) => rectOf(k, new Set(seen)));
+      const ancestors = seen ?? new Set<string>();
+      ancestors.add(f.id);
+      const children = ordered((kids.get(f.id) ?? []).filter((k) => !ancestors.has(k.id)));
+      const inner = children.map((k) => rectOf(k, ancestors));
+      ancestors.delete(f.id);
       if (!inner.length) {
         r = { x: 0, y: 0, ...EMPTY_SECTION };
       } else if (isCatalog(children)) {
@@ -250,17 +293,19 @@ export function familyRuns(names: readonly string[]): FamilyRun[] {
     const family = familyOf(names[start]!);
     let end = start + 1;
     while (end < names.length && familyOf(names[end]!) === family) end++;
-    const rows: string[] = [], columns: string[] = [], cells: { row: number; column: number }[] = [], taken = new Set<string>();
+    const rows = new Map<string, number>(), columns = new Map<string, number>();
+    const cells: { row: number; column: number }[] = [], taken = new Set<string>();
     let table = end - start > 1;
     for (let i = start; table && i < end; i++) {
       const cell = tableCell(names[i]!);
       if (!cell || taken.has(`${cell.row}\0${cell.column}`)) { table = false; break; }
       taken.add(`${cell.row}\0${cell.column}`);
-      if (!rows.includes(cell.row)) rows.push(cell.row);
-      if (!columns.includes(cell.column)) columns.push(cell.column);
-      cells.push({ row: rows.indexOf(cell.row), column: columns.indexOf(cell.column) });
+      const row = rows.get(cell.row) ?? rows.size, column = columns.get(cell.column) ?? columns.size;
+      rows.set(cell.row, row);
+      columns.set(cell.column, column);
+      cells.push({ row, column });
     }
-    runs.push({ start, end, table: table ? { rows, columns, cells } : null });
+    runs.push({ start, end, table: table ? { rows: [...rows.keys()], columns: [...columns.keys()], cells } : null });
     start = end;
   }
   return runs;
@@ -323,31 +368,38 @@ export function catalogLayout(names: readonly string[], sizes: readonly { w: num
       row.blocks.push({ index, x }); row.w = x + b.w; row.h = Math.max(row.h, b.h);
     } else rows.push({ blocks: [{ index, x: 0 }], w: b.w, h: b.h });
   });
-  const arrange = (starts: number[]) => {
+  const arrange = (starts: number[], place = true) => {
     const offsets: { x: number; y: number }[] = [];
     let x = 0, h = 0;
     starts.forEach((start, c) => {
-      const column = rows.slice(start, starts[c + 1] ?? rows.length);
-      let y = 0;
-      for (const row of column) {
-        for (const { index, x: bx } of row.blocks) for (const o of blocks[index]!.offsets) offsets.push({ x: x + gutter + bx + o.x, y: y + o.y });
+      const end = starts[c + 1] ?? rows.length;
+      let y = 0, width = 0;
+      for (let i = start; i < end; i++) {
+        const row = rows[i]!;
+        if (place) for (const { index, x: bx } of row.blocks) {
+          for (const o of blocks[index]!.offsets) offsets.push({ x: x + gutter + bx + o.x, y: y + o.y });
+        }
         y += row.h + CATALOG_ROW_GAP;
+        width = Math.max(width, row.w);
       }
       h = Math.max(h, y - CATALOG_ROW_GAP);
-      x += gutter + Math.max(...column.map((r) => r.w)) + CATALOG_COLUMN_GAP;
+      x += gutter + width + CATALOG_COLUMN_GAP;
     });
     return { offsets, w: x - CATALOG_COLUMN_GAP, h };
   };
-  let best = arrange([0]);
-  if (best.h <= best.w * CATALOG_TALL) return best;
+  let bestStarts = [0];
+  let best = arrange(bestStarts, false);
+  if (best.h <= best.w * CATALOG_TALL) return arrange(bestStarts);
   // Closest to square wins, within the same width budget as tiled sections.
   const skew = (a: { w: number; h: number }) => Math.abs(Math.log(a.w / a.h));
+  const splitAt = columnSplits(rows.map((r) => r.h), CATALOG_ROW_GAP);
   for (let columns = 2; columns <= rows.length; columns++) {
-    const next = arrange(balancedStarts(rows.map((r) => r.h), columns, CATALOG_ROW_GAP));
+    const starts = splitAt(columns);
+    const next = arrange(starts, false);
     if (next.w > TILE_WIDTH) break;
-    if (skew(next) < skew(best)) best = next;
+    if (skew(next) < skew(best)) { best = next; bestStarts = starts; }
   }
-  return best;
+  return arrange(bestStarts);
 }
 
 /** Where each of a run of lengths starts when they sit `gap` apart. */
@@ -363,25 +415,52 @@ const positions = (lengths: readonly number[], gap: number) => {
  * members) is as short as possible, then so the runs are as even as possible. Remaining ties make the last run the shortest.
  */
 export function balancedStarts(heights: readonly number[], columns: number, gap: number) {
+  return columnSplits(heights, gap)(columns);
+}
+
+/** Keep the split points from earlier column counts while searching for the best aspect ratio. */
+function columnSplits(heights: readonly number[], gap: number) {
   const n = heights.length, sum = [0];
   for (const h of heights) sum.push(sum.at(-1)! + h);
   const run = (i: number, j: number) => sum[j]! - sum[i]! + (j - i - 1) * gap;
-  // best[c][j]: the tallest run, then the sum of squared runs, when the first j heights fill c columns.
-  type Cost = { tallest: number; spread: number; from: number };
-  const best: Cost[][] = [Array.from({ length: n + 1 }, (_, j) => ({ tallest: j ? Infinity : 0, spread: 0, from: 0 }))];
-  for (let c = 1; c <= columns; c++) {
-    best.push(Array.from({ length: n + 1 }, () => ({ tallest: Infinity, spread: Infinity, from: 0 })));
-    for (let j = c; j <= n; j++) {
-      for (let i = c - 1; i < j; i++) {
-        const prev = best[c - 1]![i]!, h = run(i, j), cur = best[c]![j]!;
-        const tallest = Math.max(prev.tallest, h), spread = prev.spread + h * h;
-        if (tallest < cur.tallest || tallest === cur.tallest && spread <= cur.spread) best[c]![j] = { tallest, spread, from: i };
-      }
-    }
+  const splits: Int32Array[] = [];
+  let tallest = new Float64Array(n + 1), spread = new Float64Array(n + 1);
+  for (let j = 1; j <= n; j++) {
+    tallest[j] = run(0, j);
+    spread[j] = tallest[j]! ** 2;
   }
-  const starts: number[] = [];
-  for (let c = columns, j = n; c > 0; c--) starts.unshift(j = best[c]![j]!.from);
-  return starts;
+
+  return (columns: number) => {
+    while (splits.length + 1 < columns) {
+      const first = splits.length + 1;
+      const from = new Int32Array(n + 1);
+      const nextTallest = new Float64Array(n + 1), nextSpread = new Float64Array(n + 1);
+      let cross = first;
+      for (let j = first + 1; j <= n; j++) {
+        // Moving the split right can only raise the prefix maximum and shorten the final run.
+        // Their maximum is smallest at the crossing or just before it. Appending only moves it right.
+        while (cross < j && tallest[cross]! < run(cross, j)) cross++;
+        const peak = Math.min(cross < j ? tallest[cross]! : Infinity, cross > first ? run(cross - 1, j) : Infinity);
+        nextTallest[j] = peak;
+        // Score every tied split, preferring the shortest final run when spreads also tie.
+        let i = cross;
+        while (i > first && run(i - 1, j) <= peak) i--;
+        let best = Infinity;
+        for (; i < j && tallest[i]! <= peak; i++) {
+          const h = run(i, j), cost = spread[i]! + h * h;
+          if (cost <= best) { best = cost; from[j] = i; }
+        }
+        nextSpread[j] = best;
+      }
+      splits.push(from);
+      tallest = nextTallest;
+      spread = nextSpread;
+    }
+    const starts = new Array<number>(columns);
+    starts[0] = 0;
+    for (let c = columns - 1, j = n; c > 0; c--) starts[c] = j = splits[c - 1]![j]!;
+    return starts;
+  };
 }
 
 const isCatalog = (children: CanvasNode[]) => children.length > 0 && children.every((k) => k.kind === "component");
@@ -416,6 +495,7 @@ export type CatalogTable = Rect & { head: number; rows: number[]; columns: numbe
 /** Catalog labels and table rules, plus the specimens inside tables, whose headers name them in place of their own labels. */
 export function catalogLabels(frames: CanvasNode[], rects: ReadonlyMap<string, Rect>, catalogs: ReadonlySet<string>) {
   const labels: CatalogLabel[] = [], tables: CatalogTable[] = [], cells = new Set<string>();
+  if (!catalogs.size) return { labels, tables, cells };
   const kids = childrenOf(frames), ordered = inOrder(frames);
   for (const id of catalogs) {
     if (!rects.has(id)) continue;
@@ -467,26 +547,32 @@ export function catalogLabels(frames: CanvasNode[], rects: ReadonlyMap<string, R
         previous = { x: left, y: top, w: right - left, h: bottom - top };
         continue;
       }
-      for (const p of placed) cells.add(p.node.id);
       // A row's tallest cell and a column's widest one sit on its edges, so placed cells give the exact grid.
-      const span = (count: number, pick: (cell: { row: number; column: number }) => number, lo: (r: Rect) => number, hi: (r: Rect) => number) =>
-        Array.from({ length: count }, (_, i) => {
-          const inside = placed.filter((p) => pick(p.cell!) === i).map((p) => p.rect);
-          return inside.length ? { lo: Math.min(...inside.map(lo)), hi: Math.max(...inside.map(hi)) } : null;
-        });
-      const rows = span(table.rows.length, (c) => c.row, (r) => r.y, (r) => r.y + r.h).filter((r) => r !== null);
-      const columns = span(table.columns.length, (c) => c.column, (r) => r.x, (r) => r.x + r.w);
-      const shown = columns.filter((c) => c !== null);
-      const head = rows[0]!.lo - TABLE_PAD_Y, x = left - CATALOG_GUTTER, y = head - TABLE_HEAD;
-      const boxRight = shown.at(-1)!.hi + TABLE_PAD_X, boxBottom = rows.at(-1)!.hi + TABLE_PAD_Y;
+      type Span = { lo: number; hi: number };
+      const rows: (Span | undefined)[] = [], columns: (Span | undefined)[] = [];
+      const include = (spans: (Span | undefined)[], index: number, lo: number, hi: number) => {
+        const span = spans[index];
+        if (span) {
+          span.lo = Math.min(span.lo, lo);
+          span.hi = Math.max(span.hi, hi);
+        } else spans[index] = { lo, hi };
+      };
+      for (const p of placed) {
+        cells.add(p.node.id);
+        include(rows, p.cell!.row, p.rect.y, p.rect.y + p.rect.h);
+        include(columns, p.cell!.column, p.rect.x, p.rect.x + p.rect.w);
+      }
+      const shownRows = rows.filter((r) => r !== undefined), shownColumns = columns.filter((c) => c !== undefined);
+      const head = shownRows[0]!.lo - TABLE_PAD_Y, x = left - CATALOG_GUTTER, y = head - TABLE_HEAD;
+      const boxRight = shownColumns.at(-1)!.hi + TABLE_PAD_X, boxBottom = shownRows.at(-1)!.hi + TABLE_PAD_Y;
       tables.push({
         x, y, w: boxRight - x, h: boxBottom - y, head,
-        rows: rows.slice(1).map((r, i) => (rows[i]!.hi + r.lo) / 2),
-        columns: [left - TABLE_PAD_X, ...shown.slice(1).map((c, i) => (shown[i]!.hi + c.lo) / 2)],
+        rows: shownRows.slice(1).map((r, i) => (shownRows[i]!.hi + r.lo) / 2),
+        columns: [left - TABLE_PAD_X, ...shownColumns.slice(1).map((c, i) => (shownColumns[i]!.hi + c.lo) / 2)],
       });
       labels.push({ kind: "family", text: family, x, y, w: boxRight - x, ...(note ? { note } : {}) });
       columns.forEach((c, i) => { if (c) labels.push({ kind: "column", text: table.columns[i]!, x: c.lo, y: y + TABLE_HEAD / 2, w: c.hi - c.lo + TABLE_PAD_X }); });
-      span(table.rows.length, (c) => c.row, (r) => r.y, (r) => r.y + r.h).forEach((r, i) => {
+      rows.forEach((r, i) => {
         if (r) labels.push({ kind: "row", text: table.rows[i]!, x: x + TABLE_PAD_X, y: (r.lo + r.hi) / 2, w: CATALOG_GUTTER - TABLE_PAD_X * 3 });
       });
       previous = { x, y, w: boxRight - x, h: boxBottom - y };
@@ -501,9 +587,161 @@ export function childrenOf(frames: CanvasNode[]) {
   return kids;
 }
 
-export function union(rects: Rect[]): Rect {
-  const x = Math.min(...rects.map((r) => r.x)), y = Math.min(...rects.map((r) => r.y));
-  return { x, y, w: Math.max(...rects.map((r) => r.x + r.w)) - x, h: Math.max(...rects.map((r) => r.y + r.h)) - y };
+export function union(rects: Iterable<Rect>): Rect {
+  let x = Infinity, y = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const rect of rects) {
+    x = Math.min(x, rect.x);
+    y = Math.min(y, rect.y);
+    right = Math.max(right, rect.x + rect.w);
+    bottom = Math.max(bottom, rect.y + rect.h);
+  }
+  return { x, y, w: right - x, h: bottom - y };
 }
 
 export const contains = (r: Rect, x: number, y: number) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+
+export type RectBounds = { left: number; top: number; right: number; bottom: number };
+type RectBranch = RectBounds & ({ start: number; end: number } | { leftChild: RectBranch; rightChild: RectBranch });
+type RectTree = { order: Uint32Array; edges: Float64Array; root: RectBranch };
+
+function boundsOverlap(a: RectBounds, b: RectBounds) {
+  return !(a.left > b.right || a.top > b.bottom || a.right < b.left || a.bottom < b.top);
+}
+
+function boundsInside(bounds: RectBounds, view: RectBounds) {
+  return view.left <= bounds.left && view.top <= bounds.top && view.right >= bounds.right && view.bottom >= bounds.bottom;
+}
+
+export function rectBounds({ x, y, w, h }: Rect): RectBounds {
+  return { left: x, top: y, right: x + w, bottom: y + h };
+}
+
+export function rectOverlaps({ x, y, w, h }: Rect, view: RectBounds) {
+  return !(x > view.right || y > view.bottom || x + w < view.left || y + h < view.top);
+}
+
+/** Ordered viewport queries over a page's fixed geometry. A full-page view needs no tree. */
+type LayoutIndex = {
+  query(view: RectBounds, includeId?: string | null): CanvasNode[];
+  /** Identical ids, order and geometry, with refreshed metadata. */
+  withNodes(nodes: CanvasNode[]): LayoutIndex;
+};
+
+export function indexLayoutRects(nodes: CanvasNode[], rects: ReadonlyMap<string, Rect>): LayoutIndex {
+  const bounds = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+  for (const { x, y, w, h } of rects.values()) {
+    bounds.left = Math.min(bounds.left, x);
+    bounds.top = Math.min(bounds.top, y);
+    bounds.right = Math.max(bounds.right, x + w);
+    bounds.bottom = Math.max(bounds.bottom, y + h);
+  }
+  let tree: RectTree | undefined;
+  let previousIncludeId: string | undefined;
+  let previousIncludedOrder = -1;
+  const withNodes = (nodes: CanvasNode[]): LayoutIndex => ({
+    withNodes,
+    query(view: RectBounds, includeId?: string | null): CanvasNode[] {
+      if (boundsInside(bounds, view)) return nodes;
+      const found: number[] = [];
+      if (nodes.length && boundsOverlap(bounds, view)) {
+        tree ??= indexRectTree(nodes, rects, bounds);
+        collectOverlappingNodes(tree, tree.root, view, found);
+      }
+      if (includeId) {
+        const rect = rects.get(includeId);
+        if (rect && !rectOverlaps(rect, view)) {
+          if (includeId !== previousIncludeId) {
+            previousIncludeId = includeId;
+            previousIncludedOrder = nodes.length - 1;
+            while (previousIncludedOrder >= 0 && nodes[previousIncludedOrder]!.id !== includeId) previousIncludedOrder--;
+          }
+          if (previousIncludedOrder >= 0) found.push(previousIncludedOrder);
+        }
+      }
+      return found.sort((a, b) => a - b).map((position) => nodes[position]!);
+    },
+  });
+  return withNodes(nodes);
+}
+
+function indexRectTree(nodes: CanvasNode[], rects: ReadonlyMap<string, Rect>, bounds: RectBounds): RectTree {
+  const edges = new Float64Array(nodes.length * 4);
+  const order = new Uint32Array(nodes.length);
+  for (let position = 0; position < nodes.length; position++) {
+    const { x, y, w, h } = rects.get(nodes[position]!.id)!;
+    const edge = position * 4;
+    edges[edge] = x;
+    edges[edge + 1] = y;
+    edges[edge + 2] = x + w;
+    edges[edge + 3] = y + h;
+    order[position] = position;
+  }
+  return { order, edges, root: buildRectTree(order, edges, 0, order.length, bounds) };
+}
+
+function enclosingBounds(order: Uint32Array, edges: Float64Array, start: number, end: number): RectBounds {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (let i = start; i < end; i++) {
+    const edge = order[i]! * 4;
+    left = Math.min(left, edges[edge]!);
+    top = Math.min(top, edges[edge + 1]!);
+    right = Math.max(right, edges[edge + 2]!);
+    bottom = Math.max(bottom, edges[edge + 3]!);
+  }
+  return { left, top, right, bottom };
+}
+
+function buildRectTree(
+  order: Uint32Array, edges: Float64Array, start: number, end: number,
+  bounds = enclosingBounds(order, edges, start, end),
+): RectBranch {
+  if (end - start <= 16) return { ...bounds, start, end };
+  const axis = bounds.right - bounds.left >= bounds.bottom - bounds.top ? 0 : 1;
+  const middle = Math.floor((start + end) / 2);
+  partitionRectOrder(order, edges, axis, start, end, middle);
+  return {
+    ...bounds,
+    leftChild: buildRectTree(order, edges, start, middle),
+    rightChild: buildRectTree(order, edges, middle, end),
+  };
+}
+
+function partitionRectOrder(order: Uint32Array, edges: Float64Array, axis: number, start: number, end: number, middle: number) {
+  // Select a median by center without sorting the two halves. Group equal centers in one pass.
+  while (end - start > 1) {
+    const pivotEdge = order[Math.floor((start + end) / 2)]! * 4 + axis;
+    const pivot = edges[pivotEdge]! + edges[pivotEdge + 2]!;
+    let lower = start, upper = end, i = start;
+    while (i < upper) {
+      const position = order[i]!;
+      const edge = position * 4 + axis;
+      const center = edges[edge]! + edges[edge + 2]!;
+      if (center < pivot) {
+        order[i++] = order[lower]!;
+        order[lower++] = position;
+      } else if (center > pivot) {
+        order[i] = order[--upper]!;
+        order[upper] = position;
+      } else i++;
+    }
+    if (middle < lower) end = lower;
+    else if (middle > upper) start = upper;
+    else return;
+  }
+}
+
+function collectOverlappingNodes(tree: RectTree, branch: RectBranch, view: RectBounds, found: number[]) {
+  if (!boundsOverlap(branch, view)) return;
+  if ("start" in branch) {
+    const { order, edges } = tree;
+    for (let i = branch.start; i < branch.end; i++) {
+      const position = order[i]!;
+      const edge = position * 4;
+      if (!(edges[edge]! > view.right || edges[edge + 1]! > view.bottom ||
+        edges[edge + 2]! < view.left || edges[edge + 3]! < view.top)) found.push(position);
+    }
+    return;
+  }
+  collectOverlappingNodes(tree, branch.leftChild, view, found);
+  collectOverlappingNodes(tree, branch.rightChild, view, found);
+}

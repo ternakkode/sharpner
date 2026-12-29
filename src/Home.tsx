@@ -1,11 +1,12 @@
 import { NotificationBell } from "./Notifications";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { Me } from "./App";
 import { api, localChat, timeAgo, type FileSummary } from "./api";
 import { Link, navigate } from "./router";
 import { askConfirm, askText } from "./dialog";
 import { toast } from "./toast";
-import { fileMatches } from "./search";
+import { createFileSearch } from "./search";
+import { usePreviewPrefetch } from "./hooks/use-preview-prefetch";
 import { IconAlertCircle, IconDots, IconFile, IconLayout2, IconLibrary, IconPencil, IconPlus, IconSearch, IconTerminal2, IconTrash } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -16,11 +17,13 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
 
-export function Home({ me }: { me: Me }) {
+export function Home({ me, prepareEditor }: { me: Me; prepareEditor: () => void }) {
+  const prefetch = usePreviewPrefetch();
   const current = me.workspace;
   const [files, setFiles] = useState(me.files);
   const [error, setError] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
+  const [input, setQuery] = useState("");
+  const query = useDeferredValue(input);
   const [view, setView] = useState<"all" | "libraries">("all");
   const chat = localChat();
   const [agentOpen, setAgentOpen] = useState(false);
@@ -72,20 +75,22 @@ export function Home({ me }: { me: Me }) {
     } catch (e) { setError((e as Error).message); }
     finally { setCreating(false); }
   };
-  const libraries = files.filter((f) => f.used_by > 0);
-  const names = new Map(files.map((f) => [f.id, f.name]));
-  const visible = files.filter((f) => (view === "all" || f.used_by > 0) && fileMatches(f, query, names));
+  const libraries = useMemo(() => files.filter((f) => f.used_by > 0), [files]);
+  const names = useMemo(() => new Map(files.map((f) => [f.id, f.name])), [files]);
+  const search = useMemo(() => createFileSearch(names), [names]);
+  const group = view === "all" ? files : libraries;
+  const visible = useMemo(() => search(group, query), [group, query, search]);
 
-  const renameFile = async (file: FileSummary) => {
+  const renameFile = useCallback(async (file: FileSummary) => {
     const name = await askText({ title: "Rename file", label: "File name", initial: file.name, confirm: "Rename" });
     if (name === null || name === file.name) return;
     try { await api(`/files/${file.id}`, { method: "PATCH", json: { name } }); await load(); }
     catch (e) { setError((e as Error).message); }
-  };
+  }, [load]);
 
   // Only workspace owners may delete; the API enforces it too.
   const canDelete = current.role === "owner";
-  const deleteFile = async (file: FileSummary) => {
+  const deleteFile = useCallback(async (file: FileSummary) => {
     const ok = await askConfirm({
       title: `Delete “${file.name}”?`, confirm: "Delete file", danger: true,
       message: file.used_by > 0
@@ -95,7 +100,7 @@ export function Home({ me }: { me: Me }) {
     if (!ok) return;
     try { await api(`/files/${file.id}`, { method: "DELETE" }); toast(`Deleted ${file.name}`, { tone: "success" }); await load(); }
     catch (e) { setError((e as Error).message); }
-  };
+  }, [current.name, load]);
 
   return (
     <div className="home shell">
@@ -112,7 +117,7 @@ export function Home({ me }: { me: Me }) {
       </header>
       <main className="home-sheet sheet rim">
         <div className="home-main">
-          <Tabs key={current.id} value={view} onValueChange={(value) => setView(value as typeof view)} className="dashboard fade-in">
+          <Tabs key={current.id} value={view} onValueChange={(value) => setView(value as typeof view)} className="dashboard">
             <div className="home-head">
               <div className="home-title">
                 <h1>Files</h1>
@@ -124,7 +129,7 @@ export function Home({ me }: { me: Me }) {
               </TabsList>
               <InputGroup className="home-search">
                 <InputGroupAddon><IconSearch aria-hidden /></InputGroupAddon>
-                <InputGroupInput aria-label="Search by file name or project name" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by file name or project name" type="search" enterKeyHint="search" />
+                <InputGroupInput aria-label="Search by file name or project name" value={input} onChange={(e) => setQuery(e.target.value)} placeholder="Search by file name or project name" type="search" enterKeyHint="search" />
               </InputGroup>
               <Button size="lg" className="new-file" onClick={newFile} disabled={creating} aria-label="New file">
                 {creating ? <Spinner aria-hidden /> : <IconPlus aria-hidden />}
@@ -148,23 +153,8 @@ export function Home({ me }: { me: Me }) {
                 </EmptyContent>}
               </Empty>
             ) : (
-              <div className="file-grid">
-                {visible.map((file, i) => (
-                  <article key={file.id} className="file-card rise" style={{ animationDelay: `${Math.min(i, 10) * 25}ms` }}>
-                    <Link href={`/f/${file.id}`} className="file-cover well" aria-label={`Open ${file.name}`}>
-                      {file.cover ? <img src={file.cover} alt="" loading="lazy" /> : <span className="file-cover-empty"><span className="key"><IconLayout2 aria-hidden /></span>Empty canvas</span>}
-                      {file.used_by > 0 && <span className="file-cover-chip key" aria-hidden>Library</span>}
-                    </Link>
-                    <div className="file-card-foot">
-                      <div className="min-w-0 flex-1">
-                        <h3><Link href={`/f/${file.id}`} tabIndex={-1} title={file.name}>{file.name}</Link></h3>
-                        <p title={fileMeta(file, names)}>{fileMeta(file, names)}</p>
-                      </div>
-                      <FileMenu file={file} onRename={() => void renameFile(file)} onDelete={canDelete ? () => void deleteFile(file) : undefined} />
-                    </div>
-                  </article>
-                ))}
-              </div>
+              <FileGrid files={visible} names={names} prepareEditor={prefetch ? prepareEditor : undefined}
+                onRename={renameFile} onDelete={canDelete ? deleteFile : undefined} />
             )}
             </TabsContent>
           </Tabs>
@@ -174,6 +164,43 @@ export function Home({ me }: { me: Me }) {
     </div>
   );
 }
+
+const FileGrid = memo(function FileGrid({ files, names, prepareEditor, onRename, onDelete }: {
+  files: readonly FileSummary[]; names: Map<string, string>; prepareEditor?: () => void;
+  onRename: (file: FileSummary) => void; onDelete?: (file: FileSummary) => void;
+}) {
+  return (
+    <div className="file-grid">
+      {files.map((file, i) => <FileCard key={file.id} file={file} names={names} eager={i === 0} prepareEditor={prepareEditor}
+        onRename={onRename} onDelete={onDelete} />)}
+    </div>
+  );
+});
+
+const FileCard = memo(function FileCard({ file, names, eager, prepareEditor, onRename, onDelete }: {
+  file: FileSummary; names: Map<string, string>; eager: boolean; prepareEditor?: () => void;
+  onRename: (file: FileSummary) => void; onDelete?: (file: FileSummary) => void;
+}) {
+  const meta = fileMeta(file, names);
+  const href = `/f/${file.id}`;
+
+  return (
+    <article className="file-card">
+      <Link href={href} className="file-cover well" aria-label={`Open ${file.name}`}
+        onPointerEnter={prepareEditor} onFocus={prepareEditor}>
+        {file.cover ? <img src={file.cover} alt="" decoding="async" loading={eager ? "eager" : "lazy"} /> : <span className="file-cover-empty"><span className="key"><IconLayout2 aria-hidden /></span>Empty canvas</span>}
+        {file.used_by > 0 && <span className="file-cover-chip key" aria-hidden>Library</span>}
+      </Link>
+      <div className="file-card-foot">
+        <div className="min-w-0 flex-1">
+          <h3><Link href={href} tabIndex={-1} title={file.name} onPointerEnter={prepareEditor}>{file.name}</Link></h3>
+          <p title={meta}>{meta}</p>
+        </div>
+        <FileMenu file={file} onRename={() => onRename(file)} onDelete={onDelete ? () => onDelete(file) : undefined} />
+      </div>
+    </article>
+  );
+});
 
 function fileMeta(file: FileSummary, names: Map<string, string>) {
   const parts = [`Edited ${timeAgo(file.updated_at)}`];

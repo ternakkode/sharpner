@@ -6,6 +6,14 @@ export function* sourceBatches(items: Iterable<SourceItem>, maxBytes = 128 * 102
   const envelope = encoder.encode(JSON.stringify({ type: "source", items: [] })).byteLength;
   let batch: SourceItem[] = [], size = envelope;
   for (const item of items) {
+    // JSON in UTF-8 needs at least one byte per source code unit. Avoid encoding
+    // a large frame twice when it already needs a message of its own.
+    if (item.source.length >= maxBytes) {
+      if (batch.length) yield batch;
+      yield [item];
+      batch = []; size = envelope;
+      continue;
+    }
     const bytes = encoder.encode(JSON.stringify(item)).byteLength;
     if (batch.length && size + bytes + 1 > maxBytes) {
       yield batch;

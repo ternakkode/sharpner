@@ -11,7 +11,7 @@ import { openBrowser, openTab, releaseBrowser } from "./browser-session";
 import { selectThumbnail, type ThemeThumbnails } from "../shared/thumbnails";
 import { imagePreviewFor } from "../shared/image-preview";
 import { sourceBatches, type SourceItem } from "../shared/source-batches";
-import { catalogSectionIds, childrenOf, familyRuns, layoutHeight, layoutRects } from "../shared/layout";
+import { catalogSectionIds, childrenOf, familyRuns, layoutHeight, layoutRects, type Rect } from "../shared/layout";
 import { familySpecimens, parseExamples, specimenLegend, specimenThemes, specimenWidth, type ComponentExample, type Specimen } from "../shared/catalog-specimens";
 import { viewerMessage } from "./viewer-message";
 import { ViewerAccess } from "./viewer-access";
@@ -435,13 +435,45 @@ export class FileRoom extends DurableObject<Env> {
 
   nodes(ids?: string[]): CanvasNode[] {
     if (!ids) return this.sql.exec<NodeRow>(`SELECT ${META_COLS} FROM ${NODES} ORDER BY sort, nodes.id`).toArray().map((n) => this.nodeMeta(n));
-    return ids.flatMap((id) => this.sql.exec<NodeRow>(`SELECT ${META_COLS} FROM ${NODES} WHERE nodes.id = ?`, id).toArray().map((n) => this.nodeMeta(n)));
+    if (!ids.length) return [];
+    if (ids.length === 1) return this.sql.exec<NodeRow>(`SELECT ${META_COLS} FROM ${NODES} WHERE nodes.id = ?`, ids[0]!).toArray().map((n) => this.nodeMeta(n));
+    // json_each preserves duplicate requests. Qualify its id and order by its array index.
+    return this.sql.exec<NodeRow>(
+      `SELECT ${META_COLS} FROM ${NODES} JOIN json_each(?) requested ON nodes.id = requested.value ORDER BY requested.key`,
+      JSON.stringify(ids),
+    ).toArray().map((n) => this.nodeMeta(n));
+  }
+
+  private nodesOnPages(pageIds: string[]): CanvasNode[] {
+    if (!pageIds.length) return [];
+    return this.sql.exec<NodeRow>(
+      `SELECT ${META_COLS} FROM ${NODES} WHERE page_id IN (SELECT value FROM json_each(?)) ORDER BY sort, nodes.id`,
+      JSON.stringify(pageIds),
+    ).toArray().map((n) => this.nodeMeta(n));
   }
 
   /** One node including its source. */
   node(id: string): (CanvasNode & { source: string }) | null {
     const row = this.sql.exec<NodeRow & { source: string }>(`SELECT ${META_COLS}, source FROM ${NODES} WHERE nodes.id = ?`, id).toArray()[0];
     return row ? this.nodeMeta(row) : null;
+  }
+
+  /** Bounds and approvals for the requested nodes, calculated from their complete pages. */
+  nodeLayout(ids: string[]) {
+    const requested = JSON.stringify(ids);
+    const pages = this.sql.exec<{ id: string }>(
+      `SELECT DISTINCT page_id AS id FROM nodes WHERE id IN (SELECT value FROM json_each(?))`, requested,
+    ).toArray();
+    const onPages = layoutRects(this.nodesOnPages(pages.map((page) => page.id)), layoutHeight);
+    const rects = new Map<string, Rect>();
+    for (const id of ids) {
+      const rect = onPages.get(id);
+      if (rect) rects.set(id, rect);
+    }
+    const approvals = this.sql.exec<{ data: string }>(
+      `SELECT data FROM approvals WHERE node_id IN (SELECT value FROM json_each(?))`, requested,
+    ).toArray().map((row) => JSON.parse(row.data) as Approval);
+    return { rects, approvals };
   }
 
   private nodeMeta<T extends NodeRow>(row: T): Omit<T, "thumbnails" | "specimen" | "examples"> & CanvasNode {
@@ -460,11 +492,11 @@ export class FileRoom extends DurableObject<Env> {
    * declare, and stores them. A component whose cells change renders again. Returns the ids that changed.
    */
   private refreshSpecimens(): Set<string> {
-    const nodes = this.nodes();
     // Only the marked Design System page's catalogs: component sections on feature pages often hold whole screens
     // as components, which would render at several times their width.
     const systemPage = this.pages().find((p) => p.kind === "design-system")?.id;
-    const catalogs = systemPage ? [...catalogSectionIds(nodes.filter((n) => n.pageId === systemPage))] : [];
+    const nodes = systemPage ? this.nodesOnPages([systemPage]) : [];
+    const catalogs = catalogSectionIds(nodes);
     const sources = new Map(systemPage ? this.sql.exec<{ id: string; source: string }>(`SELECT id, source FROM nodes WHERE kind = 'component' AND page_id = ?`, systemPage).toArray().map((r) => [r.id, r.source]) : []);
     const ownTokens = this.sql.exec<{ source: string }>(`SELECT source FROM nodes WHERE kind = 'tokens' ORDER BY rowid`).toArray().map((r) => r.source).join("\n");
     const themes = specimenThemes([this.library?.design.tokens, ownTokens].filter(Boolean).join("\n"));
@@ -478,7 +510,12 @@ export class FileRoom extends DurableObject<Env> {
           .forEach((spec, i) => next.set(family[i]!.id, spec));
       }
     }
-    const changed = new Set<string>();
+    // Components on a page that lost its Design System status or moved out lose their catalog cells.
+    const changed = new Set(this.sql.exec<{ id: string }>(
+      `UPDATE nodes SET specimen = NULL, rev = rev + 1, thumb_tries = 0
+       WHERE kind = 'component' AND specimen IS NOT NULL AND page_id IS NOT ? RETURNING id`,
+      systemPage ?? null,
+    ).toArray().map((row) => row.id));
     for (const n of nodes) {
       if (n.kind !== "component") continue;
       const spec = next.get(n.id) ?? null;
@@ -490,9 +527,15 @@ export class FileRoom extends DurableObject<Env> {
   }
 
   /** Pages with their nodes' metadata (no sources). */
-  outline() {
-    const nodes = this.nodes();
-    return this.pages().map((p) => ({ ...p, nodes: nodes.filter((n) => n.pageId === p.id) }));
+  outline(pageId?: string) {
+    const pages = this.pages();
+    if (pageId) {
+      const page = pages.find((p) => p.id === pageId);
+      return page ? [{ ...page, nodes: this.nodesOnPages([pageId]) }] : [];
+    }
+    const nodesByPage = new Map<string, CanvasNode[]>(pages.map((p) => [p.id, []]));
+    for (const node of this.nodes()) nodesByPage.get(node.pageId)?.push(node);
+    return pages.map((p) => ({ ...p, nodes: nodesByPage.get(p.id)! }));
   }
 
   brand(): Brand { return JSON.parse(this.meta("brand") || JSON.stringify(emptyBrand())) as Brand; }
@@ -605,8 +648,13 @@ export class FileRoom extends DurableObject<Env> {
     return thread;
   }
 
-  approvals(): Approval[] {
-    return this.sql.exec<{ data: string }>(`SELECT data FROM approvals ORDER BY rowid`).toArray().map((row) => JSON.parse(row.data) as Approval);
+  approvals(pageId?: string): Approval[] {
+    const rows = pageId
+      ? this.sql.exec<{ data: string }>(
+        `SELECT data FROM approvals WHERE node_id IN (SELECT id FROM nodes WHERE page_id = ?) ORDER BY rowid`, pageId,
+      )
+      : this.sql.exec<{ data: string }>(`SELECT data FROM approvals ORDER BY rowid`);
+    return rows.toArray().map((row) => JSON.parse(row.data) as Approval);
   }
 
   /** Approves frames, or withdraws their approval. Approving again records the new date and approver. */
@@ -632,7 +680,7 @@ export class FileRoom extends DurableObject<Env> {
 
   /** "Page · Design" (or "Page · Canvas"), as the comments panel labels a thread, for mention notifications. */
   commentLocation(anchor: CommentAnchor): string {
-    const node = anchor.nodeId ? this.node(anchor.nodeId) : undefined;
+    const node = anchor.nodeId ? this.nodes([anchor.nodeId])[0] : undefined;
     return [this.pages().find((p) => p.id === anchor.pageId)?.name, node?.name ?? "Canvas"].filter(Boolean).join(" · ");
   }
 
@@ -653,12 +701,36 @@ export class FileRoom extends DurableObject<Env> {
     };
   }
 
+  // Keep only tag names, never the source. A preview or a dependent component can
+  // bump rev without changing the tags, so invalidate on source replacement and deletion.
+  private tagsByNode = new Map<string, string>();
+
+  private *instanceRows() {
+    const rows = this.sql.exec<{ id: string; name: string; kind: NodeKind; pageId: string }>(
+      `SELECT id, name, kind, page_id AS pageId FROM nodes WHERE kind IN ('frame', 'component') ORDER BY sort, id`,
+    );
+    for (const node of rows) {
+      const stored = this.tagsByNode.get(node.id);
+      let tags: string[];
+      if (stored !== undefined) tags = stored ? stored.split(" ") : [];
+      else {
+        const { source } = this.sql.exec<{ source: string }>(`SELECT source FROM nodes WHERE id = ?`, node.id).toArray()[0]!;
+        tags = [...new Set(instanceTags(source))];
+        // Tags cannot contain spaces. Storing a short copy avoids holding large HTML strings via slices.
+        if (this.tagsByNode.size < 4096 && tags.length <= 64) {
+          const names = tags.join(" ");
+          if (names.length <= 1024) this.tagsByNode.set(node.id, names);
+        }
+      }
+      if (tags.length) yield { node, tags };
+    }
+  }
+
   /** Direct component instances in this file's frames and components: one entry per using node and tag. */
-  instances(): { tag: string; id: string; name: string; kind: NodeKind; pageId: string }[] {
-    const rows = this.sql.exec<{ id: string; name: string; kind: NodeKind; pageId: string; source: string }>(
-      `SELECT id, name, kind, page_id AS pageId, source FROM nodes WHERE kind IN ('frame', 'component') AND instr(lower(source), '<x-') > 0 ORDER BY sort, id`,
-    ).toArray();
-    return rows.flatMap(({ source, ...node }) => [...new Set(instanceTags(source))].map((tag) => ({ tag, ...node })));
+  instances() {
+    const uses: { tag: string; id: string; name: string; kind: NodeKind; pageId: string }[] = [];
+    for (const { node, tags } of this.instanceRows()) for (const tag of tags) uses.push({ tag, ...node });
+    return uses;
   }
 
   /** What this file's frames render with: its library's design system overridden by its own. */
@@ -680,6 +752,15 @@ export class FileRoom extends DurableObject<Env> {
 
   // ---- writes ------------------------------------------------------------
 
+  private edit(write: () => void) {
+    try { this.ctx.storage.transactionSync(write); }
+    catch (error) {
+      // The dependency walk may have read uncommitted sources before SQLite rolled back.
+      this.tagsByNode.clear();
+      throw error;
+    }
+  }
+
   /** Applies ops atomically (all or nothing), then broadcasts the resulting state. */
   async apply(fileId: string, origin: string, ops: Op[], by: Actor, reply?: AgentReply): Promise<void> {
     // Dependency traversal below needs inherited components too, including after hibernation.
@@ -698,7 +779,7 @@ export class FileRoom extends DurableObject<Env> {
     const catalogChanged = ops.some((op) => op.t === "brand.set" || op.t === "page.put" || op.t === "page.del" || op.t === "node.del" || op.t === "node.put" && op.node.pageId !== undefined);
 
     let answered: CommentDetail | undefined;
-    this.ctx.storage.transactionSync(() => {
+    this.edit(() => {
       if (reply) {
         const current = new Map(this.nodes(reply.targets.map(t => t.id)).map(n => [n.id, n]));
         for (const { id, rev } of reply.targets) {
@@ -746,13 +827,10 @@ export class FileRoom extends DurableObject<Env> {
             break;
           }
           case "cover.set": {
-            if (op.id !== null) {
-              if (typeof op.id !== "string" || !op.id) throw new Error("A cover needs a frame or image ID, or null for automatic selection");
-              const node = this.node(op.id);
-              if (!node || (node.kind !== "frame" && node.kind !== "image")) throw new Error("Cover must be a frame or image in this file");
-            }
+            if (op.id !== null && (typeof op.id !== "string" || !op.id)) throw new Error("A cover needs a frame or image ID, or null for automatic selection");
+            const cover = op.id ? this.nodes([op.id])[0] : null;
+            if (op.id && cover?.kind !== "frame" && cover?.kind !== "image") throw new Error("Cover must be a frame or image in this file");
             this.setMeta("coverNodeId", op.id ?? "");
-            const cover = op.id ? this.node(op.id) : null;
             const needsPreview = cover && (cover.kind === "image" ? !cover.thumbLo : !previewCurrent(cover));
             this.setMeta("coverRender", needsPreview ? op.id! : "");
             if (needsPreview) renderChanged = true;
@@ -780,7 +858,7 @@ export class FileRoom extends DurableObject<Env> {
       for (const id of touched.nodeDels) touched.nodes.delete(id);
       const coverNodeId = this.meta("coverNodeId");
       if (coverNodeId) {
-        const node = this.node(coverNodeId);
+        const node = this.nodes([coverNodeId])[0];
         if (!node || (node.kind !== "frame" && node.kind !== "image")) this.setMeta("coverNodeId", "");
       }
       if (before) commentChanges = this.commentStore.reconcile(new Map(this.nodes().map((n) => [n.id, n])), new Set(this.pages().map((p) => p.id)), before);
@@ -837,7 +915,7 @@ export class FileRoom extends DurableObject<Env> {
     // delete, must not recreate it as a blank frame. Creations always name their page.
     if (!cur && input.pageId === undefined) return false;
     const pageId = input.pageId ?? cur?.pageId ?? this.pages()[0]!.id;
-    if (!this.pages().some((p) => p.id === pageId)) throw new Error(`Unknown page ${pageId}`);
+    if (!this.sql.exec(`SELECT 1 FROM pages WHERE id = ?`, pageId).toArray().length) throw new Error(`Unknown page ${pageId}`);
     const kind = cur?.kind ?? (KINDS.includes(input.kind!) ? input.kind! : "frame");
     if (input.order !== undefined && !Number.isFinite(input.order)) throw new Error("Order must be a finite number");
     if (input.description && kind !== "section" && kind !== "component") throw new Error("Only sections, components and pages have descriptions");
@@ -883,6 +961,7 @@ export class FileRoom extends DurableObject<Env> {
     const examplesChanged = kind === "component" && examplesJson !== (cur?.examples?.length ? JSON.stringify(cur.examples) : null);
     const changed = !cur || next.source !== cur.source || next.width !== cur.width || next.height !== cur.height || next.src !== cur.src
       || specimenChanged || examplesChanged;
+    if (next.source !== cur?.source) this.tagsByNode.delete(id);
     const rev = changed ? (cur?.rev ?? 0) + 1 : cur!.rev;
     if (kind === "component" && (changed || next.name !== cur?.name)) {
       design.tags.add(componentTag(next.name));
@@ -893,13 +972,13 @@ export class FileRoom extends DurableObject<Env> {
     // Browser uploads may supply a preview. Agent/external images use the bounded thumbnail queue.
     const thumbLo = kind === "image" ? imagePreviewFor(next.src!, input.thumbLo, cur) : cur?.thumbLo ?? null;
     const thumbHi = kind === "image" ? next.src : cur?.thumbHi ?? null;
-    const thumb = this.thumbState(id);
+    const tries = changed ? 0 : this.thumbState(id).tries;
     // Token CSS follows insertion order. REPLACE must retain the rowid when a sheet moves or changes.
     this.sql.exec(
       `INSERT OR REPLACE INTO nodes (rowid, id, page_id, parent_id, kind, name, x, y, layout, sort, width, height, measured_h, src, thumb_lo, thumb_hi, rev, thumb_rev, thumb_tries, source)
        VALUES ((SELECT rowid FROM nodes WHERE id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       str(id), str(id), pageId, parentId, kind, next.name, next.x, next.y, next.layout, next.order, next.width, next.height, cur?.measuredHeight ?? null,
-      next.src, thumbLo, thumbHi, rev, isRendered(kind) ? cur?.thumbRev ?? 0 : kind === "image" && !thumbLo ? 0 : rev, changed ? 0 : thumb.tries, next.source,
+      next.src, thumbLo, thumbHi, rev, isRendered(kind) ? cur?.thumbRev ?? 0 : kind === "image" && !thumbLo ? 0 : rev, tries, next.source,
     );
     if (cur?.thumbTheme !== undefined) this.sql.exec(`UPDATE nodes SET thumb_theme = ? WHERE id = ?`, cur.thumbTheme, id);
     // REPLACE cleared the derived cells and the design dates; refreshSpecimens restores the cells and bumps the
@@ -937,20 +1016,18 @@ export class FileRoom extends DurableObject<Env> {
       for (const r of this.sql.exec<{ id: string }>(`SELECT id FROM nodes WHERE ${RENDERED}`)) users.add(r.id);
     } else if (tags.size) {
       const comps = mergeDesignSystems(this.library?.design, this.ownDesignSystem()).components;
-      for (let grew = true; grew;) {
-        grew = false;
-        for (const c of comps) {
-          if (!tags.has(c.tag) && instanceTags(c.html).some((t) => tags.has(t))) {
-            tags.add(c.tag);
-            grew = true;
-          }
+      const parents = new Map<string, string[]>();
+      for (const c of comps) {
+        for (const child of new Set(instanceTags(c.html))) {
+          const list = parents.get(child);
+          if (list) list.push(c.tag);
+          else parents.set(child, [c.tag]);
         }
       }
-      // instr() only narrows the scan; `<x-tab` also matches `<x-tabs>`, so confirm exact tags.
-      for (const t of tags) {
-        for (const r of this.sql.exec<{ id: string; source: string }>(`SELECT id, source FROM nodes WHERE kind IN ('frame', 'component') AND instr(lower(source), ?) > 0`, `<${t}`)) {
-          if (instanceTags(r.source).includes(t)) users.add(r.id);
-        }
+      // Set iteration visits newly added parents too, stopping at cycles.
+      for (const tag of tags) for (const parent of parents.get(tag) ?? []) tags.add(parent);
+      for (const { node, tags: direct } of this.instanceRows()) {
+        if (direct.some((tag) => tags.has(tag))) users.add(node.id);
       }
     }
     const now = Date.now();
@@ -965,6 +1042,7 @@ export class FileRoom extends DurableObject<Env> {
     // Image URLs come from clients, so only rendered kinds own their stored keys.
     const raw = isRendered(n.kind) ? this.sql.exec<{ thumbLo: string | null; thumbHi: string | null }>(`SELECT thumb_lo AS thumbLo, thumb_hi AS thumbHi FROM nodes WHERE id = ?`, id).toArray()[0] : undefined;
     if (raw) staleThumbs.push(...thumbKeys(raw));
+    this.tagsByNode.delete(id);
     this.sql.exec(`DELETE FROM nodes WHERE id = ?`, id);
     this.sql.exec(`DELETE FROM approvals WHERE node_id = ?`, id);
     this.describe(id, "");
@@ -1560,12 +1638,12 @@ export class FileRoom extends DurableObject<Env> {
       // may still send an edit: refuse it and resync so its optimistic change is undone.
       await this.sendInit(ws, att);
     } else if (msg.type === "source") {
-      const self = this;
+      const sql = this.sql;
       const ids = msg.ids.slice(0, 50);
       function* items(): Generator<SourceItem> {
         for (const id of ids) {
-          const n = self.node(id);
-          if (n) yield { id: n.id, rev: n.rev, source: n.source };
+          const row = sql.exec<SourceItem>(`SELECT id, rev, source FROM nodes WHERE id = ?`, id).toArray()[0];
+          if (row) yield row;
         }
       }
       for (const batch of sourceBatches(items())) this.send(ws, { type: "source", items: batch });
@@ -1610,7 +1688,12 @@ export class FileRoom extends DurableObject<Env> {
     const library = await this.libraryInfo();
     // Link viewers never learn who else is in the file.
     const peers = att.shareToken ? [] : this.peers().filter((p) => p.cid !== att.cid);
-    this.send(ws, { type: "init", build: BUILD, pages: this.pages(), nodes: this.nodes(), cid: att.cid, peers, library,
+    const nodes = this.nodes();
+    // nodeMeta already selected the authored pair. Send extra pairs only when there are alternatives.
+    for (const node of nodes) {
+      if (node.thumbnails && !Object.keys(node.thumbnails).some(Boolean)) delete node.thumbnails;
+    }
+    this.send(ws, { type: "init", build: BUILD, pages: this.pages(), nodes, cid: att.cid, peers, library,
       coverNodeId: this.meta("coverNodeId") || null,
       brand: this.brand(),
       comments: att.shareToken ? [] : this.comments(),
