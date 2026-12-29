@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { newFrame } from "../../shared/chat-schema";
-import { maxContextChars, type SelectionContext, type SourceChange } from "../../shared/agent";
+import {
+  maxContextChars,
+  type DesignSource,
+  type SelectionContext,
+  type SourceChange,
+} from "../../shared/agent";
+import type { FrameState } from "../../shared/frame-review";
 
 const reply = z.object({
   summary: z.string().trim().min(1).max(4000),
@@ -98,8 +104,8 @@ export function readEdits({ nodes, state }: SelectionContext, text: string): Ans
 }
 
 function stateAnswer(
-  nodes: SelectionContext["nodes"],
-  state: NonNullable<SelectionContext["state"]>,
+  nodes: DesignSource[],
+  state: FrameState,
   parsed: z.infer<typeof reply>,
 ): Answer {
   const [frame] = parsed.frames;
