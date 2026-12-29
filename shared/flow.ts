@@ -27,15 +27,13 @@ export function staleFrames(flow: Flow, nodes: ReadonlyMap<string, CanvasNode>):
 
 export function transitionProblem(flow: Flow): string | null {
   const reachable = new Set([flow.start.id]);
-  let previous;
 
-  do {
-    previous = reachable.size;
-
+  // A Set also visits the frames added while it is being iterated.
+  for (const id of reachable) {
     for (const { from, to } of flow.transitions) {
-      if (reachable.has(from.id)) reachable.add(to.id);
+      if (from.id === id) reachable.add(to.id);
     }
-  } while (reachable.size !== previous);
+  }
 
   const actions = new Set<string>();
 
