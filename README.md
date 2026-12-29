@@ -61,11 +61,28 @@ open internet.
 1. In local Sharpner, create a file and open **Chat** beside Share, or press **C**.
 2. Choose **Codex CLI** or **Claude Code**. Send “Create a café loyalty card with eight stamps.”
 3. Select the card and send “Make the background indigo.” The agent edits it in place.
-4. Keep chatting, switch agents, or open **Chat history** to resume a conversation.
+4. Open **Model & effort** beside the agent to choose from its available settings.
+   Leave either on **Default** to let the agent choose. Voice requests and visual
+   repairs use the same choices as typed requests.
+5. Open **Chat history** to continue an open or resolved conversation, including
+   older comments. Each chat remembers its last agent and the settings used for
+   each agent’s saved replies. **New chat** starts independently with defaults.
 
 Chat uses the selected provider's login on the machine running Sharpner. Sign in
 to that CLI once if needed. The ACP adapters come with the project. Chat needs
 no Sharpner MCP setup. Provider usage counts against your account.
+
+Each conversation has its own session for each agent. Switch back to continue
+that agent’s session, even after restarting Sharpner. If the CLI can’t resume,
+your login changes or Sharpner can’t verify it, Chat tells you and uses recent
+saved messages. The first turn with a different agent also starts a new session.
+
+**Local history and privacy.** The CLI may keep prompts, design source, drafts,
+reference images and notes in its own history, including stopped or failed turns.
+They may remain available to that agent on later turns. Deleting a chat or reply
+disconnects its agent sessions. It doesn’t erase CLI or provider copies. Start a
+new chat to leave earlier context behind. Use the CLI’s own history controls to
+manage local copies.
 
 With no selection, Chat works on the current page. Select frames, components,
 token sheets or sections to narrow the request. Use **Pin a chat** for a specific

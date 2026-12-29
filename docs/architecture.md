@@ -236,7 +236,8 @@ Links without a target retain the remembered-page behavior.
 ## Local Chat
 
 The editor saves the member's message through the comment routes, then posts
-the file, page, thread revision, provider and target revisions to `/api/agent/chat`.
+the file, page, thread revision, provider, optional model and effort, and target
+revisions to `/api/agent/chat`.
 A page conversation stores `unpinned: true` in the anchor JSON and contributes
 no pin to navigation bounds. Old anchors remain pinned. History and replies
 use the same member-only broadcasts as comments.
@@ -258,9 +259,39 @@ A simple slot or text prop can change on an instance. Shared definitions and
 generated interiors stay read-only. Apply uses the local agent directly and
 saves the same restorable Chat version as a provider edit.
 
-Each provider turn starts a fresh ACP session in a temporary directory with an empty
-server list. The bridge reads Codex's configured server list to disable those
-entries for this turn. It requests read-only Codex and disables shell tools.
+Both Chat and `/api/agent/options` require the local file editor referrer.
+The options route checks file access without reading design content. Opening **Model & effort**
+requests the adapter’s `session/options` or uses a temporary non-persistent
+session to preview a model change. The bridge returns only model and reasoning
+effort names and values. It validates choices against the actual session, sets
+the model first, then validates effort against the updated list. It accepts
+only `model`, Codex’s `reasoning_effort` and Claude’s `effort` config IDs.
+The adapter supplies defaults. Each saved reply updates the conversation’s
+last provider and that provider’s choices in the comment summary.
+
+FileRoom stores one private binding per thread and provider in SQLite metadata.
+The Worker validates the file, page, thread and revision before taking the binding.
+Only a committed reply with no held draft restores it. A stopped, failed or stale
+turn can therefore leave a local CLI transcript but cannot resume that partial
+work. Deleting a reply, thread or its page removes the affected bindings. The
+agent may retain source, drafts and previously sent references, even after deletion.
+The bridge never lists CLI sessions. Binding details stay out of the browser,
+the design prompt and the comment broadcasts.
+
+The bridge launches a bounded process per request. It checks for a single active
+login and compares a digest scoped to the file, thread, provider, login details
+and local login file metadata. It never reads the login file contents. A refresh
+can invalidate a binding. When supported it uses `session/resume`, or `session/load`
+and ignores replay. Only text from the active session during a prompt is a reply.
+A missing binding or unavailable resume starts a fresh session with recent file
+history. An unverified login or unsupported resume uses a non-persistent session.
+Chat reports these fallbacks. Each turn gives the agent current Sharpner context
+and uses the same session for its optional visual repair.
+
+The temporary working directory is recreated at the same path for a resumed
+session. Each session gets an empty server list. The bridge reads Codex's
+configured server list to disable those entries for this turn. It requests
+read-only Codex and disables shell tools.
 Claude Code receives an empty tool list and strict server configuration.
 The ACP client grants no permissions. The CLI handles sign-in. No Sharpner
 MCP calls carry the chat, designs or edits.

@@ -230,3 +230,39 @@ it("rejects a reply made with forgotten context without writing a message or fra
   expect(room.node("card")).toBeNull();
   expect(room.comment(thread.id).messageCount).toBe(1);
 });
+
+it("saves choices across providers and wake, keeps sessions private and forgets them on deletion", async () => {
+  const { room, wake, pageId, broadcasts, db } = fixture();
+  const anchor = { pageId, nodeId: null, x: 0, y: 0, unpinned: true };
+  const thread = room.createComment("file", anchor, "Start", human);
+  const other = room.createComment("file", anchor, "Separate", human);
+  const binding = { sessionId: "private-codex", directory: crypto.randomUUID(), scope: "a".repeat(64) };
+  const turn = { contextRevision: (await room.memory()).revision, pageId, threadId: thread.id, targets: [], summary: "Done" };
+  const reply = (provider: "codex" | "claude", revision: number) => room.apply("file", "http://127.0.0.1", [], agent, {
+    ...turn, revision, agent: { provider, model: provider + "-model", effort: "low", binding: { ...binding, sessionId: "private-" + provider } },
+  });
+
+  await reply("codex", 1);
+  room.replyComment("file", thread.id, "Switch", human);
+  await reply("claude", 3);
+
+  const reopened = wake();
+
+  expect(reopened.comment(thread.id).chat).toEqual({
+    provider: "claude", codex: { model: "codex-model", effort: "low" }, claude: { model: "claude-model", effort: "low" },
+  });
+  expect(JSON.stringify([broadcasts, reopened.comment(thread.id)])).not.toContain("private-");
+  expect(reopened.takeChatBinding(other.id, 1, "codex")).toBeUndefined();
+  expect(() => reopened.takeChatBinding(thread.id, 3, "codex")).toThrow("changed");
+  expect(reopened.takeChatBinding(thread.id, 4, "codex")).toEqual(binding);
+  expect(wake().takeChatBinding(thread.id, 4, "codex")).toBeUndefined();
+
+  const message = room.comment(thread.id).messages[1]!;
+
+  room.deleteCommentReply("file", thread.id, message.id, human, true);
+  expect(wake().takeChatBinding(thread.id, 5, "claude")).toBeUndefined();
+  room.replyComment("file", thread.id, "Again", human);
+  await reply("codex", 6);
+  room.deleteComment("file", thread.id, human, true);
+  expect(db.prepare("SELECT v FROM meta WHERE k LIKE 'chat:%'").all()).toEqual([]);
+});

@@ -5,10 +5,11 @@ import { Avatar } from "./Avatar";
 import { FlowDialog } from "./flow/FlowDialog";
 import { VersionHistory } from "./VersionHistory";
 import { FrameReview } from "./FrameReview";
+import { providers } from "../shared/agent";
 import { useChat } from "./chat";
 import { CommentsPanel } from "./Comments";
 import { ApprovalButton, DesignDates } from "./Approval";
-import type { CanvasNode, CommentAnchor, CommentThread, Page } from "../shared/types";
+import type { CanvasNode, CommentAnchor, CommentDetail, CommentThread, Page } from "../shared/types";
 import { peopleInFile } from "./presence";
 import { Canvas } from "./Canvas";
 import { canInteract } from "./canvas-render-plan";
@@ -262,7 +263,14 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   const selected = (marqueeSelection ?? liveSelection).flatMap((id) => hidden(id) ? [] : room.nodes.get(id) ?? []);
   const chatContext = chat && page ? { fileId: file.id, page, selection: selected, focus: focusNodes,
     inspect: inspectingId && inspecting && stage.current ? { session: inspecting, stage: stage.current, close: stopInspect } : undefined } : undefined;
-  const agent = useChat(chatContext, activeCommentId ?? `new:${page?.id}`);
+  const conversation = useState(0);
+  const details = useState<CommentDetail | null>(null);
+  const active = activeCommentId ? room.comments.get(activeCommentId) : undefined;
+  const detail = details[0];
+  const lastAgent = !active?.chat && detail?.id === active?.id && detail?.messages.findLast(m => m.author.agent)?.author.name;
+  const legacy = lastAgent === providers.claude ? "claude" : lastAgent === providers.codex ? "codex" : undefined;
+  const draftKey = `new:${file.id}:${page?.id}:${conversation[0]}`;
+  const agent = useChat(chatContext, activeCommentId ?? draftKey, active?.chat ?? (legacy && { provider: legacy }));
 
   if (room.status === "gone") return <Notice title="This file was deleted" message="Someone in the workspace removed it." action={<Button asChild size="lg"><Link href="/">Back to files</Link></Button>} />;
   if (room.status === "denied") return <Notice title="This link isn’t shared anymore" message="Ask someone in the workspace for a new link." action={<Button asChild size="lg"><a href="/">Open Sharpner</a></Button>} />;
@@ -349,7 +357,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
           </div>
         )}
       </main>
-      {!readOnly && <CommentsPanel agent={agent} chat={chatContext} room={room} userId={user.id} owner={meta.workspace.role === "owner"} open={commentsShown} activeId={activeCommentId} draft={draftComment}
+      {!readOnly && <CommentsPanel conversation={conversation} details={details} agent={agent} chat={chatContext} room={room} userId={user.id} owner={meta.workspace.role === "owner"} open={commentsShown} activeId={activeCommentId} draft={draftComment}
         onSelect={selectComment} onNew={startComment} onClose={closeComments} onCancelDraft={() => setDraftComment(null)} />}
       {/* Keyboard interaction with the notches and their panels (portaled, but still React children) must not select, delete, or pan the canvas. */}
       {uiHidden ? <div className="editor-notch editor-navigation notch notch-tl" onKeyDown={stop}>

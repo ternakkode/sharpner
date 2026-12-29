@@ -1,6 +1,6 @@
 import { commentBody, chatAnchor } from "./comment-schema";
 import { commentPoint } from "../shared/comments";
-import type { ChatTurn } from "../shared/agent";
+import type { AgentBinding, AgentReply, Provider } from "../shared/agent";
 import type { Rect } from "../shared/layout";
 import type { Actor, CanvasNode, CommentAnchor, CommentDetail, CommentMessage, CommentThread } from "../shared/types";
 
@@ -30,6 +30,20 @@ export class Comments {
     return { ...JSON.parse(row.data) as CommentThread, messages };
   }
 
+  // Consume before prompting. Only a committed reply can make this session usable again.
+  takeBinding(id: string, revision: number, provider: Provider): AgentBinding | undefined {
+    if (this.get(id).revision !== revision) throw new Error("This conversation changed.");
+
+    const key = `chat:${id}:${provider}`;
+    const row = this.sql.exec<{ v: string }>("DELETE FROM meta WHERE k = ? RETURNING v", key).toArray()[0];
+
+    return row && JSON.parse(row.v);
+  }
+
+  private forgetBindings(id: string) {
+    this.sql.exec("DELETE FROM meta WHERE k IN (?, ?)", `chat:${id}:codex`, `chat:${id}:claude`);
+  }
+
   create(anchor: CommentAnchor, body: string, author: Actor, mentions: Actor[] = []): CommentDetail {
     anchor = chatAnchor.parse(anchor);
     body = commentBody.parse(body);
@@ -47,7 +61,7 @@ export class Comments {
     return { ...thread, messages: [message] };
   }
 
-  reply(id: string, body: string, author: Actor, mentions: Actor[] = [], turn?: ChatTurn): CommentDetail {
+  reply(id: string, body: string, author: Actor, mentions: Actor[] = [], turn?: AgentReply): CommentDetail {
     body = commentBody.parse(body);
     const thread = this.get(id);
     if (turn && (thread.revision !== turn.revision || thread.anchor.pageId !== turn.pageId || thread.messages.at(-1)?.author.agent)) {
@@ -55,6 +69,14 @@ export class Comments {
     }
     if (thread.messages.length >= 200) throw new Error("This thread is full. Start a new comment to continue.");
     const message: CommentMessage = { id: crypto.randomUUID(), author, body, createdAt: Date.now(), ...mentioning(mentions) };
+
+    if (turn?.agent) {
+      const { provider, model, effort, binding } = turn.agent;
+
+      thread.chat = { ...thread.chat, provider, [provider]: { model, effort } };
+
+      if (binding) this.sql.exec("INSERT OR REPLACE INTO meta VALUES (?, ?)", `chat:${id}:${provider}`, JSON.stringify(binding));
+    }
     thread.messages.push(message);
     thread.messageCount++;
     thread.updatedAt = message.createdAt;
@@ -79,6 +101,8 @@ export class Comments {
   /** Removes a thread with all its messages. Returns it as it was. */
   delete(id: string): CommentDetail {
     const thread = this.get(id);
+
+    this.forgetBindings(id);
     this.sql.exec(`DELETE FROM comment_messages WHERE thread_id = ?`, id);
     this.sql.exec(`DELETE FROM comment_threads WHERE id = ?`, id);
     return thread;
@@ -90,6 +114,8 @@ export class Comments {
     const index = thread.messages.findIndex((m) => m.id === messageId);
     if (index === -1) throw new Error("Reply not found");
     if (index === 0) throw new Error("Delete the comment itself to remove its first message");
+
+    this.forgetBindings(id);
     thread.messages.splice(index, 1);
     thread.messageCount--;
     thread.revision++;
@@ -106,6 +132,7 @@ export class Comments {
       if (node && node.pageId !== thread.anchor.pageId) {
         thread.anchor = { ...thread.anchor, pageId: node.pageId };
       } else if (!pages.has(thread.anchor.pageId)) {
+        this.forgetBindings(thread.id);
         this.sql.exec(`DELETE FROM comment_messages WHERE thread_id = ?`, thread.id);
         this.sql.exec(`DELETE FROM comment_threads WHERE id = ?`, thread.id);
         deleted.push(thread.id);

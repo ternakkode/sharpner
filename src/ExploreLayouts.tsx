@@ -11,7 +11,13 @@ type Request = ChatTurn & {
   targets: Target[];
   referenceIds?: string[];
 };
-type Applied = { summary: string; created: string[]; layout: Layout; screenshot: string };
+type Applied = {
+  notice?: string;
+  summary: string;
+  created: string[];
+  layout: Layout;
+  screenshot: string;
+};
 export type Review = Exploration & { decide: (index: number | null) => void; existing: boolean };
 const path = "/agent/layouts";
 
@@ -52,13 +58,17 @@ export async function exploreLayouts(
   }
 
   const { layout, screenshot } = result.options[index]!;
-  const { created, summary } = await api<{ summary: string; created: string[] }>(path, {
+  const { created, summary, notice } = await api<{
+    notice?: string;
+    summary: string;
+    created: string[];
+  }>(path, {
     method: "POST",
     json: { ...choice, action: "choose", index },
     signal,
   });
 
-  return { created, layout, screenshot, summary };
+  return { created, layout, screenshot, summary, notice };
 }
 
 type Props = { review: Review; opener: HTMLElement | null };

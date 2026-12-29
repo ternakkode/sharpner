@@ -7,12 +7,22 @@ const id = z.string().min(1).max(128);
 const target = z.object({ id, rev: z.int().positive() });
 
 export const reviewRequest = z.object({ fileId: z.uuid(), pageId: id, target }).strict();
+export const agentChoice = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:/@+\[\]-]{0,127}$/);
+const provider = z.enum(["codex", "claude"]);
+
+export const optionsRequest = z.strictObject({
+  fileId: z.uuid(),
+  provider,
+  model: agentChoice.optional(),
+});
 
 const turn = z.object({
   pageId: id,
   threadId: id,
   revision: z.int().positive(),
-  provider: z.enum(["codex", "claude"]),
+  provider,
+  model: agentChoice.optional(),
+  effort: agentChoice.optional(),
   state: z.enum(frameStates).optional(),
 });
 
@@ -72,10 +82,22 @@ export const newFrame = z.object({
 });
 
 export const localRequest = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("options") }),
   reviewRequest.omit({ fileId: true }).extend({ action: z.literal("review") }),
-  request.omit({ fileId: true }).extend({ action: z.literal("read") }),
+  request
+    .omit({ fileId: true })
+    .extend({ action: z.literal("read"), visual: z.boolean().optional() }),
   request.omit({ fileId: true, referenceIds: true }).extend({
     action: z.literal("apply"),
+    binding: z
+      .strictObject({
+        sessionId: id,
+        model: agentChoice.optional(),
+        effort: agentChoice.optional(),
+        directory: z.uuid(),
+        scope: z.string().regex(/^[0-9a-f]{64}$/),
+      })
+      .optional(),
     contextRevision: z.int().nonnegative(),
     visual: z.boolean().optional(),
     designRev: z.string().optional(),

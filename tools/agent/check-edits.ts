@@ -1,6 +1,6 @@
-import type { Provider, SelectionContext, DesignSource } from "../../shared/agent";
+import type { SelectionContext, DesignSource } from "../../shared/agent";
 import { componentTag, renderedHtml, type DesignSystem } from "../../shared/types";
-import { askAgent } from "./acp";
+import type { Prompt } from "./acp";
 import { designPrompt, readEdits } from "./edits";
 import { renderDrafts, type Draft, type Inspection } from "./render-draft";
 import {
@@ -30,7 +30,7 @@ export async function checkEdits(
   input: CheckContext,
   answer: Answer,
   previousReply: string | null,
-  provider: Provider,
+  ask: Prompt | undefined,
   signal: AbortSignal,
 ): Promise<Checked> {
   signal.throwIfAborted();
@@ -56,7 +56,7 @@ export async function checkEdits(
   if (!initial.problems.length) return accept(answer, initial);
 
   // A frame-wide repair would exceed the inspected element's edit scope.
-  if (previousReply === null) return hold(answer, describe(initial), initial.screenshot);
+  if (previousReply === null || !ask) return hold(answer, describe(initial), initial.screenshot);
 
   const prompt = `${designPrompt(context)}
 
@@ -73,7 +73,7 @@ ${JSON.stringify({ previousReply, diagnostics: initial.problems.slice(0, 20) })}
   let repaired: Answer;
 
   try {
-    const { text } = await askAgent(provider, prompt, signal, context.references);
+    const { text } = await ask(prompt, context.references);
 
     signal.throwIfAborted();
     repaired = readEdits(context, text);

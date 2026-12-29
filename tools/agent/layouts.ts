@@ -2,8 +2,8 @@ import { z } from "zod";
 import { layoutTurn, newFrame } from "../../shared/chat-schema";
 import type { Exploration, LayoutPreview } from "../../shared/layout-exploration";
 import { layouts } from "../../shared/memory";
-import type { DesignSource } from "../../shared/agent";
-import { askAgent } from "./acp";
+import type { AgentBinding, DesignSource } from "../../shared/agent";
+import { withAgent } from "./acp";
 import { findingsFor, type CheckContext } from "./check-edits";
 import { designContext, designRules, type readEdits } from "./edits";
 import { renderDrafts, type Inspection } from "./render-draft";
@@ -24,6 +24,8 @@ type Request = z.infer<typeof layoutTurn>;
 type Answer = ReturnType<typeof readEdits>;
 type Pending = {
   request: Request;
+  binding?: AgentBinding;
+  notice?: string;
   contextRevision: number;
   references: CheckContext["references"];
   answers: Answer[];
@@ -34,20 +36,22 @@ type Pending = {
 export class LayoutDrafts {
   private drafts = new Map<string, Pending>();
 
-  async explore(request: Request, input: CheckContext, signal: AbortSignal): Promise<Exploration> {
-    const { renderComponents, ...context } = input;
+  async explore(
+    request: Request,
+    input: CheckContext & { binding?: AgentBinding },
+    signal: AbortSignal,
+  ): Promise<Exploration> {
+    const { renderComponents, binding, ...context } = input;
     const target = context.nodes[0];
 
     if (target && target.kind !== "frame") throw new Error("Select a single frame to explore.");
 
     if (!renderComponents) throw new Error("The component library is too large to preview.");
 
-    const { text, imagesSkipped } = await askAgent(
-      request.provider,
-      layoutPrompt(context),
-      signal,
-      context.references,
+    const session = await withAgent({ ...request, binding }, signal, (ask) =>
+      ask(layoutPrompt(context), context.references),
     );
+    const { text, imagesSkipped } = session.result;
     const { frame, options } = readOptions(text, target);
     const checked = await previews(input, renderComponents, frame, options, signal);
 
@@ -62,6 +66,8 @@ export class LayoutDrafts {
 
     this.drafts.set(id, {
       request,
+      binding: session.binding,
+      notice: session.notice,
       contextRevision: context.contextRevision,
       references: context.references,
       answers: checked.map((item) => item.answer),
@@ -87,14 +93,14 @@ export class LayoutDrafts {
 
     return {
       request: saved.request,
-      checked(context: CheckContext): Answer {
+      checked(context: CheckContext) {
         if (
           context.contextRevision !== saved.contextRevision ||
           JSON.stringify(context.references) !== JSON.stringify(saved.references)
         )
           throw new Error("The file or its references changed. Explore again.");
 
-        return answer!;
+        return { answer, binding: saved.binding, notice: saved.notice };
       },
     };
   }

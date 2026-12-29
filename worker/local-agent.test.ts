@@ -2,13 +2,19 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 import type { ChatInput } from "./chat-context";
 
-const mocks = vi.hoisted(() => ({ fileFor: vi.fn(), apply: vi.fn(), update: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  fileFor: vi.fn(),
+  apply: vi.fn(),
+  update: vi.fn(),
+  take: vi.fn(),
+}));
 
 vi.mock("./data", async (original) => ({
   ...(await original<typeof import("./data")>()),
   fileFor: mocks.fileFor,
   room: () => ({
     apply: mocks.apply,
+    takeChatBinding: mocks.take,
     pages: () => [{ id: "p", name: "Home" }],
     comment: () => ({
       revision: 3,
@@ -98,6 +104,32 @@ it("refuses browser edits, shared hosts and unavailable files", async () => {
   mocks.fileFor.mockResolvedValue(null);
   expect((await request(write)).status).toBe(404);
   expect(mocks.apply).not.toHaveBeenCalled();
+});
+
+it("hands private bindings only to validated local turns and gates option discovery", async () => {
+  const options = { action: "options" };
+
+  expect((await request(options, { ...headers, origin })).status).toBe(403);
+  expect((await request(options)).status).toBe(200);
+  expect((await request({ ...read, revision: 1 })).status).toBe(409);
+  expect((await request({ ...read, sessionId: "foreign" })).status).toBe(400);
+  expect(mocks.take).not.toHaveBeenCalled();
+
+  const binding = { sessionId: "private", directory: crypto.randomUUID(), scope: "a".repeat(64) };
+
+  mocks.take.mockReturnValue(binding);
+  expect(await (await request(read)).json()).toMatchObject({ binding });
+  expect(mocks.take).toHaveBeenCalledWith("chat", 3, "claude");
+  expect((await request({ ...write, binding: { ...binding, directory: "../other" } })).status).toBe(
+    400,
+  );
+  expect((await request({ ...write, binding, model: "sonnet", effort: "low" })).status).toBe(200);
+  expect(mocks.apply.mock.calls[0]![4].agent).toEqual({
+    provider: "claude",
+    model: "sonnet",
+    effort: "low",
+    binding,
+  });
 });
 
 it("scopes context and submits only the requested source and agent reply", async () => {

@@ -3,9 +3,15 @@ import { createServer } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import { localChat } from "./server";
 import { localChromium } from "./render-draft";
-import { askAgent } from "./acp";
+import { withAgent } from "./acp";
 
-vi.mock("./acp", () => ({ askAgent: vi.fn() }));
+const askAgent = vi.hoisted(() => vi.fn());
+vi.mock("./acp", () => ({
+  withAgent: vi.fn(async (_chat, _signal, run) => ({
+    result: await run(askAgent),
+    binding: { sessionId: "new-private" },
+  })),
+}));
 
 const fileId = "2f54bc31-374a-43ac-b622-2b534af9f8c3";
 const frame = { name: "Issues", width: 390, height: null };
@@ -18,6 +24,8 @@ const request = {
   threadId: "chat",
   revision: 1,
   provider: "codex",
+  model: "model-a",
+  effort: "medium",
   action: "explore",
   targets: [target],
   referenceIds: [reference.id],
@@ -47,6 +55,7 @@ afterEach(() => {
 async function bridge(test) {
   const calls = [];
   const context = {
+    binding: { sessionId: "old-private" },
     nodes: [node],
     contextRevision: 7,
     references: [reference],
@@ -111,7 +120,7 @@ async function bridge(test) {
 it("requires a local file page, at most one frame and a strict agent reply", () =>
   bridge(async ({ reject, post, origin, context, calls }) => {
     await post(request, { origin: "null" }, 403);
-    await reject(request, { referer: origin + "/s/view" });
+    await post(request, { referer: origin + "/s/view" }, 403);
     await reject({ ...request, targets: [target, { id: "other", rev: 1 }] });
     await reject({ ...request, ops: [] });
     await reject({ ...request, state: "Empty" });
@@ -147,22 +156,26 @@ chromium(
       expect(previews).toHaveLength(2);
       expect(previews[0].screenshot).toMatch(/^\/9j/);
       expect(previews[1]).not.toHaveProperty("source");
-      expect(askAgent).toHaveBeenCalledWith(
-        "codex",
-        expect.stringContaining("--color-ink"),
-        expect.anything(),
-        [reference],
-      );
+      expect(withAgent.mock.calls[0][0]).toMatchObject({
+        model: "model-a",
+        effort: "medium",
+        binding: { sessionId: "old-private" },
+      });
+      expect(askAgent).toHaveBeenCalledWith(expect.stringContaining("--color-ink"), [reference]);
+      expect(askAgent.mock.calls[0][0]).not.toContain("old-private");
       expect(calls.map((call) => call.action)).toEqual(["read"]);
       const choice = { id, fileId, action: "choose", index: 1 };
 
       await reject({ ...choice, source: "<div>Forged</div>" });
-      await reject({ ...choice, fileId: crypto.randomUUID() });
+      await post({ ...choice, fileId: crypto.randomUUID() }, {}, 403);
       await post(choice);
       await reject(choice);
       expect(askAgent).toHaveBeenCalledTimes(1);
       expect(calls.map((call) => call.action)).toEqual(["read", "read", "apply"]);
       expect(calls[2]).toMatchObject({
+        binding: { sessionId: "new-private" },
+        model: "model-a",
+        effort: "medium",
         revision: 1,
         targets: [target],
         contextRevision: 7,

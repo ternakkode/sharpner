@@ -3,12 +3,16 @@ import { once } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
 import { localChat } from "./server";
 import { localChromium } from "./render-draft";
-import { askAgent } from "./acp";
+import { withAgent } from "./acp";
 import { checkEdits } from "./check-edits";
 import { readEdits } from "./edits";
 import { regressions, sourceFindings } from "./visual-findings";
 
-vi.mock("./acp", () => ({ askAgent: vi.fn() }));
+const askAgent = vi.hoisted(() => vi.fn());
+
+vi.mock("./acp", () => ({
+  withAgent: vi.fn(async (_chat, _signal, run) => ({ result: await run(askAgent) })),
+}));
 
 const original = '<p class="w-[400px]">Before</p>';
 const node = {
@@ -21,6 +25,7 @@ const node = {
   source: original,
 };
 const context = {
+  binding: { sessionId: "private-binding" },
   nodes: [node],
   contextRevision: 12,
   memory: { preferences: [{ rule: { key: "rowHeight", value: 36 } }] },
@@ -93,6 +98,8 @@ async function turn(element) {
         threadId: "test",
         pageId: "home",
         provider: "claude",
+        model: "model-a",
+        effort: "medium",
       }),
     });
 
@@ -118,8 +125,8 @@ it.skipIf(!localChromium())(
     const spoken = await turn(target);
 
     expect(askAgent).toHaveBeenCalledTimes(1);
-    expect(askAgent.mock.calls[0][1]).not.toContain("testPNG");
-    expect(askAgent.mock.calls[0][3]).toEqual(context.references);
+    expect(askAgent.mock.calls[0][0]).not.toContain("testPNG");
+    expect(askAgent.mock.calls[0][1]).toEqual(context.references);
     expect(spoken.applied.changes).toEqual([]);
     expect(spoken.result.summary).toContain("Draft not applied");
   },
@@ -133,11 +140,14 @@ it.skipIf(!localChromium())(
     const { applied, result } = await turn();
 
     expect(askAgent).toHaveBeenCalledTimes(2);
-    const [[provider, prompt, signal], [retry, repair, secondSignal]] = askAgent.mock.calls;
+    expect(withAgent).toHaveBeenCalledTimes(1);
+    expect(withAgent.mock.calls[0][0]).toMatchObject({
+      provider: "claude",
+      model: "model-a",
+      effort: "medium",
+    });
+    const [[prompt], [repair]] = askAgent.mock.calls;
 
-    expect(provider).toBe("claude");
-    expect(retry).toBe(provider);
-    expect(secondSignal).toBe(signal);
     expect(repair).toContain(prompt);
     expect(prompt).toContain('"key":"rowHeight","value":36');
     expect(applied.contextRevision).toBe(12);
@@ -145,8 +155,10 @@ it.skipIf(!localChromium())(
     expect(repair).toContain('"width":390');
     expect(repair).not.toContain("<slot>");
     expect(repair).not.toContain("testPNG");
+    expect(repair).not.toContain("private-binding");
+    expect(result).not.toHaveProperty("binding");
 
-    for (const call of askAgent.mock.calls) expect(call[3]).toEqual(context.references);
+    for (const call of askAgent.mock.calls) expect(call[1]).toEqual(context.references);
     expect(applied).not.toHaveProperty("referenceIds");
     expect(applied).toMatchObject({
       changes: [{ id: "n", rev: 7, source: "<x-title>Bugs</x-title>" }],
@@ -204,7 +216,7 @@ it("distinguishes unavailable rendering, replies without edits and cancellation"
   const aborted = AbortSignal.abort();
 
   await expect(
-    checkEdits(context, readEdits(context, invalid), invalid, "codex", aborted),
+    checkEdits(context, readEdits(context, invalid), invalid, askAgent, aborted),
   ).rejects.toThrow();
   expect(askAgent).toHaveBeenCalledTimes(2);
 });
@@ -230,7 +242,7 @@ it.skipIf(!localChromium())(
       return { text: valid, imagesSkipped: false };
     });
     await expect(
-      checkEdits(context, readEdits(context, invalid), invalid, "codex", controller.signal),
+      checkEdits(context, readEdits(context, invalid), invalid, askAgent, controller.signal),
     ).rejects.toThrow();
     expect(askAgent).toHaveBeenCalledTimes(1);
   },

@@ -59,3 +59,20 @@ it("only accepts named frame states and revision-bound review requests", () => {
     }).success,
   ).toBe(false);
 });
+
+it("allows only model and effort selections from the browser, never session or mode fields", () => {
+  const valid = { ...turn, model: "sonnet[1m]", effort: "medium" };
+
+  expect(chatRequest.parse(valid)).toEqual(valid);
+
+  for (const change of [
+    { model: "/bin/sh" },
+    { effort: "x".repeat(129) },
+    { configId: "mode" },
+    { sessionId: "foreign" },
+    { binding: {} },
+    { permissionMode: "agent" },
+  ]) {
+    expect(chatRequest.safeParse({ ...valid, ...change }).success).toBe(false);
+  }
+});

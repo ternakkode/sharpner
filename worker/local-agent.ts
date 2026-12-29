@@ -46,6 +46,9 @@ localAgent.post("/files/:id/local-agent", async (c) => {
   if (!input.success) return c.json({ error: "Invalid agent request" }, 400);
 
   const body = input.data;
+
+  if (body.action === "options") return c.json({});
+
   const stub = room(c.env, file.id);
 
   if (body.action === "review") {
@@ -72,7 +75,11 @@ localAgent.post("/files/:id/local-agent", async (c) => {
 
   const references = await selectedReferences(c.env.DB, file.id, body.referenceIds);
 
-  return c.json({ ...context, references });
+  const binding = body.visual
+    ? undefined
+    : await stub.takeChatBinding(body.threadId, body.revision, body.provider);
+
+  return c.json({ ...context, references, binding });
 });
 
 type LocalBody = z.infer<typeof localRequest>;
@@ -133,6 +140,9 @@ async function applyReply(stub: Stub, body: ApplyBody, fileId: string, origin: s
     targets: body.targets,
     summary: body.summary,
     contextRevision: body.contextRevision,
+    agent: body.visual
+      ? undefined
+      : { provider: body.provider, model: body.model, effort: body.effort, binding: body.binding },
     stateTurn: state ? { state, designRev: body.designRev! } : undefined,
   });
 

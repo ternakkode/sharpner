@@ -5,12 +5,13 @@ import { checkEdits, type CheckContext } from "./check-edits";
 import { localFilePage } from "../../shared/references";
 import { reviewFrame } from "./review-frame";
 import type { ReviewSource } from "../../shared/frame-review";
-import { chatRequest, localRequest, reviewRequest } from "../../shared/chat-schema";
+import { chatRequest, localRequest, optionsRequest, reviewRequest } from "../../shared/chat-schema";
 import type { z } from "zod";
 import { mobbin } from "./mobbin";
 import { voiceRelay } from "./voice";
 import { elementAnswer } from "./element";
-import { askAgent } from "./acp";
+import { agentOptions, withAgent, type Prompt } from "./acp";
+import type { AgentBinding } from "../../shared/agent";
 import { designPrompt, readEdits } from "./edits";
 
 export function localChat(): Plugin {
@@ -22,6 +23,7 @@ export function localChat(): Plugin {
     server.middlewares.use((req, res, next) => {
       if (
         req.url !== "/api/agent/chat" &&
+        req.url !== "/api/agent/options" &&
         req.url !== "/api/agent/layouts" &&
         req.url !== "/api/agent/review" &&
         req.url !== "/api/agent/mobbin" &&
@@ -97,8 +99,8 @@ async function handle(
 
     const input = readRequest(req, json);
 
-    if (outsideEditor(req, input)) {
-      res.writeHead(403).end(JSON.stringify({ error: "Inspect requires the local file editor." }));
+    if (!localFilePage(req.headers.origin!, req.headers.referer, input.fileId)) {
+      res.writeHead(403).end(JSON.stringify({ error: "Chat requires the local file editor." }));
 
       return;
     }
@@ -132,7 +134,7 @@ async function respond(
       : { request: input, checked: undefined };
 
   const { fileId } = request;
-  const key = "threadId" in request ? request.threadId : crypto.randomUUID();
+  const key = "threadId" in request ? `${fileId}:${request.threadId}` : crypto.randomUUID();
 
   const url = `http://127.0.0.1:${req.socket.localPort}/api/files/${fileId}/local-agent`;
 
@@ -143,6 +145,15 @@ async function respond(
   running.add(key);
 
   try {
+    if (!("threadId" in request) && request.action === "options") {
+      await worker(url, { action: "options" }, signal);
+      return await agentOptions(
+        request.provider,
+        request.model,
+        AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+      );
+    }
+
     if ("target" in request) {
       const { pageId, target } = request;
       const source = await worker<ReviewSource>(url, { action: "review", pageId, target }, signal);
@@ -151,26 +162,27 @@ async function respond(
     }
 
     if (input.action === "explore" || checked) {
-      const { targets, referenceIds, pageId, threadId, revision, provider } = request;
-      const turn = { targets, pageId, threadId, revision, provider };
-      const context = await worker<CheckContext>(
+      const { targets, referenceIds, pageId, threadId, revision, provider, model, effort } =
+        request;
+      const turn = { targets, pageId, threadId, revision, provider, model, effort };
+      const context = await worker<CheckContext & { binding?: AgentBinding }>(
         url,
-        { action: "read", ...turn, referenceIds },
+        { action: "read", ...turn, referenceIds, visual: !!checked },
         signal,
       );
 
       if (!checked) return await layouts.explore(request, context, signal);
 
-      const answer = checked(context);
+      const { answer, binding, notice } = checked(context);
 
       signal.throwIfAborted();
       const result = await worker<{ created: string[] }>(
         url,
-        { action: "apply", ...turn, ...answer, contextRevision: context.contextRevision },
+        { action: "apply", ...turn, ...answer, binding, contextRevision: context.contextRevision },
         signal,
       );
 
-      return { ...result, summary: answer.summary };
+      return { created: result.created, summary: answer.summary, notice };
     }
 
     if (input.action !== "chat") throw new Error("Invalid chat request.");
@@ -183,14 +195,6 @@ async function respond(
   }
 }
 
-function outsideEditor(req: IncomingMessage, request: ReturnType<typeof readRequest>) {
-  return (
-    "element" in request &&
-    request.element &&
-    !localFilePage(req.headers.origin!, req.headers.referer, request.fileId)
-  );
-}
-
 function errorMessage(error: Error | null, signal: AbortSignal) {
   if (signal.aborted) return "The agent timed out. Try a smaller request.";
 
@@ -200,29 +204,32 @@ function errorMessage(error: Error | null, signal: AbortSignal) {
 }
 
 async function chatTurn(url: string, request: z.infer<typeof chatRequest>, signal: AbortSignal) {
-  const { fileId: _fileId, targets, referenceIds, element, ...turn } = request;
-  const { renderComponents, references, designRev, ...context } = await worker<
-    CheckContext & { designRev?: string }
-  >(url, { action: "read", ...turn, targets, referenceIds }, signal);
-  let imagesSkipped = false;
-  const ask = async (prompt: string) => {
-    const response = await askAgent(turn.provider, prompt, signal, references);
+  const { fileId, targets, referenceIds, element, ...turn } = request;
+  const visual = !!element?.patch;
+  const { renderComponents, binding, designRev, ...context } = await worker<
+    CheckContext & { designRev?: string; binding?: AgentBinding }
+  >(url, { action: "read", ...turn, targets, referenceIds, visual }, signal);
 
-    imagesSkipped = response.imagesSkipped;
+  const run = async (ask?: Prompt) => {
+    let imagesSkipped = false;
+    const prompt = async (text: string) => {
+      if (!ask) throw new Error("Manual edits cannot prompt an agent.");
+      const response = await ask(text, context.references);
+      imagesSkipped = response.imagesSkipped;
+      return response.text;
+    };
+    const text = element ? null : await prompt(designPrompt(context));
+    const edits = element
+      ? await elementAnswer(context, element, prompt)
+      : readEdits(context, text!);
+    const checked = await checkEdits({ ...context, renderComponents }, edits, text, ask, signal);
 
-    return response.text;
+    return { ...checked, imagesSkipped };
   };
-
-  const text = element ? null : await ask(designPrompt(context));
-  const edits = element ? await elementAnswer(context, element, ask) : readEdits(context, text!);
-
-  const { answer, screenshot, draft } = await checkEdits(
-    { ...context, renderComponents, references },
-    edits,
-    text,
-    turn.provider,
-    signal,
-  );
+  const session = visual
+    ? { result: await run(), binding: undefined, notice: undefined }
+    : await withAgent({ ...turn, fileId, binding }, signal, run);
+  const { answer, screenshot, draft, imagesSkipped } = session.result;
 
   signal.throwIfAborted();
   const result = await worker<{ created: string[] }>(
@@ -232,14 +239,22 @@ async function chatTurn(url: string, request: z.infer<typeof chatRequest>, signa
       ...turn,
       targets,
       ...answer,
-      visual: !!element?.patch,
+      visual,
+      binding: draft ? undefined : session.binding,
       designRev,
       contextRevision: context.contextRevision,
     },
     signal,
   );
 
-  return { ...result, summary: answer.summary, screenshot, draft, imagesSkipped };
+  return {
+    created: result.created,
+    summary: answer.summary,
+    screenshot,
+    draft,
+    imagesSkipped,
+    notice: session.notice,
+  };
 }
 
 async function worker<T>(
@@ -289,19 +304,17 @@ function readRequest(req: IncomingMessage, json: string) {
     const input = layoutRequest.safeParse(value);
     if (!input.success) throw new Error("Invalid layout request.");
 
-    if (!localFilePage(req.headers.origin!, req.headers.referer, input.data.fileId))
-      throw new Error("Open this file in local Chat.");
-
     return input.data;
+  }
+
+  if (req.url === "/api/agent/options") {
+    const input = optionsRequest.safeParse(value);
+    if (!input.success) throw new Error("Invalid agent options.");
+    return { ...input.data, action: "options" as const };
   }
 
   const input = chatRequest.safeParse(value);
   if (!input.success) throw new Error("Invalid chat request.");
-
-  const { referenceIds, fileId } = input.data;
-
-  if (referenceIds?.length && !localFilePage(req.headers.origin!, req.headers.referer, fileId))
-    throw new Error("Open this file in local Chat.");
 
   return { ...input.data, action: "chat" as const };
 }

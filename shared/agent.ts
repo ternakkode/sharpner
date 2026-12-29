@@ -6,6 +6,13 @@ import type { CanvasNode, DesignSystem } from "./types";
 export const providers = { codex: "Codex CLI", claude: "Claude Code" };
 export type Provider = keyof typeof providers;
 
+export type AgentSettings = { model?: string; effort?: string };
+export type ChatSettings = { provider: Provider } & Partial<Record<Provider, AgentSettings>>;
+export type AgentOption = { value: string; name: string };
+export type AgentOptions = { models: AgentOption[]; efforts: AgentOption[] };
+export type AgentBinding = AgentSettings & { sessionId: string; directory: string; scope: string };
+export type AgentTurn = AgentSettings & { provider: Provider; binding?: AgentBinding };
+
 export type Target = Pick<CanvasNode, "id" | "rev">;
 export type DesignSource = Target &
   Pick<CanvasNode, "kind" | "name" | "width" | "height"> & { source: string };
@@ -15,6 +22,7 @@ export type AgentReply = ChatTurn & {
   targets: Target[];
   contextRevision: number;
   stateTurn?: StateTurn;
+  agent?: AgentTurn;
 };
 export type SelectionContext = {
   references?: Reference[];
