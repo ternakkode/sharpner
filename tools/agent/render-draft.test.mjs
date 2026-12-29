@@ -51,12 +51,27 @@ it.skipIf(!localChromium())(
       expect(valid.findings).toEqual([]);
       const memory = { preferences: [{ rule: { key: "rowHeight", value: 36 } }] };
 
-      expect(rowHeightFindings({ memory, messages: [] }, valid.rowHeight)).toMatchObject([
-        { rule: "rowHeight", actual: 44, expected: 36 },
-      ]);
-      expect(
-        rowHeightFindings({ memory, messages: [{ body: "Try taller rows" }] }, valid.rowHeight),
-      ).toEqual([]);
+      const advice = (body) => rowHeightFindings({ memory, messages: [{ body }] }, valid.rowHeight);
+
+      for (const body of [
+        "Create an issues table with six rows at 390px width",
+        "Add three rows with 16px icons and a taller header",
+        "Keep the row height and use a compact toolbar",
+        "Use a taller table with six more rows",
+      ]) {
+        expect(advice(body), body).toMatchObject([{ rule: "rowHeight", actual: 44, expected: 36 }]);
+      }
+
+      for (const body of [
+        "Try taller rows",
+        "Use 48px rows",
+        "Set the row height to 48 px",
+        "Make rows shorter",
+        "Try a denser table",
+      ]) {
+        expect(advice(body), body).toEqual([]);
+      }
+
       expect(rowHeightFindings({ memory, messages: [] }, invalid.rowHeight)).toEqual([]);
       expect(valid.screenshot).toMatch(/^\/9j/);
       expect(requests).toBe(0);
