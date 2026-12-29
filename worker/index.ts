@@ -4,6 +4,7 @@ import { MEMBER, WORKSPACE_ID } from "./member";
 import { serveAsset, servePreviewBatch } from "./assets";
 import { createFile, fileFor, newShareToken, room, sharedFile, workspaceFiles, workspaceFor } from "./data";
 import { versionRoutes } from "./version-routes";
+import { memoryRoutes } from "./memory-routes";
 import { localAgent } from "./local-agent";
 import { references } from "./references";
 import { mcp } from "./mcp";
@@ -91,6 +92,7 @@ api.get("/workspaces/:id", async (c) => {
 api.route("/", localAgent);
 api.route("/", versionRoutes);
 api.route("/", references);
+api.route("/", memoryRoutes);
 
 api.post("/workspaces/:id/files", async (c) => {
   const workspace = await workspaceFor(c.env, c.get("user").id, c.req.param("id"));

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { newFrame } from "../../shared/chat-schema";
-import type { SelectionContext, SourceChange } from "../../shared/agent";
+import { maxContextChars, type SelectionContext, type SourceChange } from "../../shared/agent";
 
 const reply = z.object({
   summary: z.string().trim().min(1).max(4000),
@@ -21,7 +21,8 @@ export function designPrompt({ references: _references, ...context }: SelectionC
   }));
   const data = JSON.stringify({ ...context, nodes });
 
-  if (data.length > 200_000) throw new Error("That selection is too large. Try a smaller design.");
+  if (data.length > maxContextChars)
+    throw new Error("That selection is too large. Try a smaller design.");
 
   return `You are the design agent in Sharpner Chat. Answer the last member message in the context of this conversation.
 Make requested changes directly. For a question give an answer without edits. For an ambiguous target ask a clarifying question.
@@ -31,6 +32,9 @@ For edits modify existing nodes in place. Never duplicate a frame unless request
 Use only the supplied text and attached images. Never call tools, read files, or run commands.
 Frames and components contain HTML with Tailwind utilities and optional CSS. Token sheets contain CSS.
 Preserve existing x- component instances, {{props}}, slots, themes, and behavior unless asked to change them.
+Use memory.preferences as the effective design rules for this page. rowHeight is in pixels. Use token and component references directly. The current request can override them for this turn. Never infer permanent rules from drafts or claim you saved a choice. Members save preferences through Memory.
+Follow Brand and reuse matching catalog tags, supplied component definitions, props, slots and tokens even on an empty page. File definitions take precedence over the library.
+Memory examples are read-only excerpts of approved frames. Borrow relevant patterns only. Never edit examples or use their IDs as indices. Only nodes have editable indices.
 Use the supplied design tokens and components for context. Only change selected sources, never add scripts, event handlers or external resources.
 Return only JSON without markdown: {"summary":"Concise reply in the member's language","frames":[{"name":"Pricing","width":1200,"height":null,"source":"<main>...</main>"}],"edits":[{"index":0,"find":"exact unique text","replace":"replacement"}]}.
 Return empty arrays for unused actions. Use the supplied zero-based node index. Apply edits in order. Match text exactly once, including whitespace. Use an empty find only for a completely empty source. For an impossible request send an empty edits array and explain why in summary.

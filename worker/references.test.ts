@@ -40,7 +40,7 @@ function fixture() {
   const room = {
     pages: () => [{ id: "p", name: "Page" }],
     comment: () => ({ anchor: { pageId: "p" }, revision: 1, messages: [] }),
-    designSystem: () => ({ tokens: "", components: [] }),
+    chatContext: () => ({ context: { nodes: [] }, renderComponents: [] }),
   };
   const env = {
     FILE_ROOM: { idFromName: String, get: () => room },

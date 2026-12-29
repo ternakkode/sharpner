@@ -101,7 +101,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, running: Set<st
       signal.throwIfAborted();
       const result = await worker<{ created: string[] }>(
         url,
-        { action: "apply", ...turn, targets, ...answer },
+        { action: "apply", ...turn, targets, ...answer, contextRevision: context.contextRevision },
         signal,
       );
 

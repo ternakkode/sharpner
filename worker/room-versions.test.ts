@@ -112,6 +112,7 @@ function fixture() {
       threadId: thread.id,
       revision: 1,
       summary: "Done",
+      contextRevision: (await room.memory()).revision,
     });
 
     return thread.id;

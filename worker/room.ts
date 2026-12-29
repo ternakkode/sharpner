@@ -1,4 +1,7 @@
 import { hasSource as isRendered, type AgentReply } from "../shared/agent";
+import type { MemoryChange, MemorySnapshot } from "../shared/memory";
+import { changeMemory, readMemory, ruleReferences, type MemoryFile } from "./memory";
+import { chatContext, type ChatInput } from "./chat-context";
 import { DurableObject } from "cloudflare:workers";
 import { BUILD } from "../shared/build";
 import puppeteer from "@cloudflare/puppeteer";
@@ -501,6 +504,57 @@ export class FileRoom extends DurableObject<Env> {
 
   brand(): Brand { return JSON.parse(this.meta("brand") || JSON.stringify(emptyBrand())) as Brand; }
 
+  private contextRevision() { return Number(this.meta("contextRevision") ?? 0); }
+
+  private contextChanged() { this.setMeta("contextRevision", String(this.contextRevision() + 1)); }
+
+  private memoryFile(library: LibraryInfo | null) {
+    const design = mergeDesignSystems(library?.design, this.ownDesignSystem());
+
+    return { design, pages: this.pages(), frame: (id: string) => this.nodes([id])[0], references: ruleReferences(design) };
+  }
+
+  private snapshot(file: MemoryFile): MemorySnapshot {
+    return readMemory(this.contextRevision(), this.meta("preferences"), file);
+  }
+
+  async memory(): Promise<MemorySnapshot> {
+    return this.snapshot(this.memoryFile(await this.libraryInfo()));
+  }
+
+  async updateMemory(change: MemoryChange): Promise<MemorySnapshot | null> {
+    const file = this.memoryFile(await this.libraryInfo());
+
+    return this.ctx.storage.transactionSync(() => {
+      const next = changeMemory(this.snapshot(file), change, file);
+
+      if (!next) return null;
+
+      this.setMeta("preferences", JSON.stringify(next));
+      this.contextChanged();
+
+      return this.snapshot(file);
+    });
+  }
+
+  async chatContext(input: ChatInput, includeRenderer = false) {
+    const library = await this.libraryInfo();
+    const file = this.memoryFile(library);
+    const memory = this.snapshot(file);
+    const context = chatContext({
+      pages: file.pages, nodes: this.nodes(), node: (id) => this.node(id), approvals: this.approvals(),
+      design: file.design, library, brand: this.brand(), memory,
+    }, input);
+
+    // Only the local renderer needs definitions outside the prompt, from the same revision.
+    const components = file.design.components;
+    const renderComponents = includeRenderer && components.length <= 2000 &&
+      components.reduce((total, c) => total + c.tag.length + c.html.length, 0) <= 2_000_000
+      ? components : null;
+
+    return { context, memory, references: file.references, renderComponents };
+  }
+
   /** Only this file's catalog is exported: libraries never re-export another library. */
   catalog() {
     const pageId = this.pages().find((p) => p.kind === "design-system")?.id ?? null;
@@ -628,6 +682,8 @@ export class FileRoom extends DurableObject<Env> {
       this.sql.exec(`INSERT OR REPLACE INTO approvals (node_id, data) VALUES (?, ?)`, id, JSON.stringify(approval));
       return approval;
     }));
+
+    this.contextChanged();
     const approvals = result.filter((a): a is Approval => a !== null);
     this.broadcast({ type: "approvals", approvals, ...(approved ? {} : { deleted: ids }) });
     this.touch(fileId);
@@ -673,12 +729,18 @@ export class FileRoom extends DurableObject<Env> {
 
   private async libraryInfo(): Promise<LibraryInfo | null> {
     if (this.library !== undefined) return this.library;
+
+    const version = this.meta("designRev");
     const libraryId = this.meta("libraryId");
     if (!libraryId) return (this.library = null);
     const row = await this.env.DB.prepare(`SELECT name FROM files WHERE id = ?`).bind(libraryId).first<{ name: string }>();
+
+    if (version !== this.meta("designRev")) return this.libraryInfo();
     if (!row) return (this.library = null);
     const stub = room(this.env, libraryId);
     const [design, catalog] = await Promise.all([stub.ownDesignSystem(), stub.catalog()]);
+
+    if (version !== this.meta("designRev")) return this.libraryInfo();
     return (this.library = { fileId: libraryId, name: row.name, design, catalog });
   }
 
@@ -732,11 +794,14 @@ export class FileRoom extends DurableObject<Env> {
           }
         }
         answered = this.commentStore.reply(reply.threadId, reply.summary, by, [], reply);
+
+        if (reply.contextRevision !== this.contextRevision()) throw new Error("The file or its memory changed. Retry with the latest context.");
         if (!ops.length) return;
       }
 
       const save = reply && this.versions.capture(input, ops, by.name);
 
+      this.contextChanged();
       for (const op of ops) {
         switch (op.t) {
           case "page.put": {
@@ -1049,8 +1114,11 @@ export class FileRoom extends DurableObject<Env> {
 
   private async refreshLibrary(tokens: boolean, tags: string[]) {
     this.setMeta("designRev", String(Number(this.meta("designRev") ?? 0) + 1));
+    this.contextChanged();
     this.library = undefined;
     const library = await this.libraryInfo();
+
+    this.contextChanged();
     this.broadcast({ type: "library", library });
     const bumped = this.invalidate(tokens, new Set(tags));
     for (const id of this.refreshSpecimens()) bumped.add(id);

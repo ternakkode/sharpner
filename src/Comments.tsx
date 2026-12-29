@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { providers, type Provider } from "../shared/agent";
 import { References } from "./references/References";
+import { MemoryControl } from "./Memory";
 import { chatScope, useChat, type ChatContext } from "./chat";
 import { Textarea } from "@/components/ui/textarea";
 
@@ -158,6 +159,8 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
       {pinned && <IconMapPin aria-hidden />}
       <span>{scope.error ?? (pinned ? label(pinned) : scope.label)}</span>
       <References fileId={chat.fileId} provider={agent.provider} disabled={!!agent.pending} included={agent.included} change={agent.include} />
+      <MemoryControl key={chat.fileId + chat.page.id} room={room} fileId={chat.fileId} pageId={chat.page.id}
+        targets={scope.targets} message={composer(active ? `reply:${active.id}` : draftKey).body} />
       {draft && <Button variant="ghost" size="icon-sm" aria-label="Remove pin" onClick={onCancelDraft}><IconX aria-hidden /></Button>}
     </div>
     {agent.included.length > 0 && <p className="mb-2 text-xs text-muted-foreground">{providers[agent.provider]} gets the selected notes and links. Screenshots are sent only if supported.</p>}
@@ -195,7 +198,7 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
       <IconSparkles aria-hidden />
       <h3>{scope?.targets.length ? "What would you like to change?" : "What would you like to design?"}</h3>
       <p>{pinned ? "Describe what should change at the pin." : scope?.targets.length ? "Select a design to focus the chat, or work on the whole page." : "Describe a frame to create it here. Then keep refining it in this chat."}</p>
-      <p>Messages are shared in this file. Your agent receives recent messages and design source, and applies changes directly.</p>
+      <p>Messages are shared in this file. Your agent receives recent messages, design source and file memory, and applies changes directly.</p>
     </div> : draft && !active ? <div className="comment-draft">
       <p className="comment-location">{label(draft)}</p>
       <CommentComposer key={draftKey} {...composer(draftKey)} label="Your comment" placeholder="What could be better here?" submit="Post comment" disabled={!online} suggestionsBelow

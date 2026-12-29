@@ -71,7 +71,11 @@ With no selection, Chat works on the current page. Select frames, components,
 token sheets or sections to narrow the request. Use **Pin a chat** for a specific
 spot. Changing a component or token sheet can affect other designs that use it.
 Chat shares messages with members of the file and sends the latest 16 messages,
-target sources and relevant design system context to the chosen provider.
+target sources, Brand, tokens, a component catalog, relevant definitions,
+applicable saved rules and up to two unchanged approved examples to the chosen
+provider. The examples are read only. Even a blank page can use the file's
+components and its library.
+
 Chat checks up to six changed designs offline in local Chromium. Set `CHROME_BIN`
 to its executable if Sharpner cannot find it. Checks skip authored scripts,
 network resources and interactions. New issues such as horizontal overflow can
@@ -92,6 +96,13 @@ Restoring puts back the previous sources and removes frames created in that turn
 It preserves conversations and both previews. There is no redo. Later changes to
 the designs, their dependents or the design system can block a restore. A new
 frame with a pin, approval or explicit cover selection stays protected.
+
+Open **Memory** beside the Chat target to inspect the context, save a rule for
+the file or a page, edit it or forget it. For example, save a row height of 36 px
+for the file and 52 px for Bugs. The page rule wins on Bugs. Ask for a one-time
+exception in Chat without changing either rule. If you link a source frame and
+it changes, review the rule in Memory before using it again. Chat never saves
+rules from drafts or approvals.
 
 Chat runs on local HTTP at `127.0.0.1` or `localhost` with `pnpm start` or
 `pnpm dev`. Keep that port private. A remote deployment retains Comments.

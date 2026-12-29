@@ -22,6 +22,8 @@ const node = {
 };
 const context = {
   nodes: [node],
+  contextRevision: 12,
+  memory: { preferences: [{ rule: { key: "rowHeight", value: 36 } }] },
   references: [
     {
       id: "8805b071-4261-43ba-9cac-dd4a9247892a",
@@ -115,6 +117,8 @@ it.skipIf(!localChromium())(
     expect(retry).toBe(provider);
     expect(secondSignal).toBe(signal);
     expect(repair).toContain(prompt);
+    expect(prompt).toContain('"key":"rowHeight","value":36');
+    expect(applied.contextRevision).toBe(12);
     expect(repair).toContain("Horizontal overflow of 40px");
     expect(repair).toContain('"width":390');
     expect(repair).not.toContain("<slot>");

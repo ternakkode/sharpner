@@ -1,6 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ fileFor: vi.fn(), apply: vi.fn() }));
+import type { ChatInput } from "./chat-context";
+
+const mocks = vi.hoisted(() => ({ fileFor: vi.fn(), apply: vi.fn(), update: vi.fn() }));
 
 vi.mock("./data", async (original) => ({
   ...(await original<typeof import("./data")>()),
@@ -13,13 +15,20 @@ vi.mock("./data", async (original) => ({
       anchor: { pageId: "p", unpinned: true },
       messages: [{ author: {}, body: "Edit" }],
     }),
-    node: () => ({ rev: 2, pageId: "p", kind: "frame", source: "<x-card/>" }),
-    designSystem: () => ({
-      tokens: "",
-      components: [
+    memory: () => ({ version: 1, revision: 3, preferences: [] }),
+    updateMemory: mocks.update,
+    chatContext: ({ messages }: ChatInput) => ({
+      renderComponents: [
         { tag: "x-card", html: "Card" },
         { tag: "x-other", html: "Excluded" },
       ],
+      context: {
+        design: { tokens: "", components: [{ tag: "x-card", html: "Card" }] },
+        memory: { preferences: [{ rule: { key: "rowHeight", value: 40 } }] },
+        contextRevision: 3,
+        messages,
+      },
+      memory: { version: 1, revision: 3, preferences: [] },
     }),
   }),
 }));
@@ -40,6 +49,7 @@ const turn = {
 const read = { action: "read", ...turn };
 const write = {
   action: "apply",
+  contextRevision: 3,
   ...turn,
   changes: [{ ...turn.targets[0], source: "New" }],
   frames: [],
@@ -81,7 +91,11 @@ it("refuses browser edits, shared hosts and unavailable files", async () => {
 });
 
 it("scopes context and submits only the requested source and agent reply", async () => {
-  expect(await (await request(read)).json()).toMatchObject({
+  const context = await (await request(read)).json();
+
+  expect(await (await request({ ...read, provider: "codex" })).json()).toEqual(context);
+  expect(context).toMatchObject({
+    memory: { preferences: [{ rule: { key: "rowHeight", value: 40 } }] },
     design: { components: [{ tag: "x-card", html: "Card" }] },
     renderComponents: [
       { tag: "x-card", html: "Card" },
@@ -89,6 +103,10 @@ it("scopes context and submits only the requested source and agent reply", async
     ],
     messages: [{ body: "Edit" }],
   });
+  expect((await request({ ...write, contextRevision: undefined })).status).toBe(400);
+  expect(
+    (await request({ ...write, changes: [{ id: "reference", rev: 1, source: "Bad" }] })).status,
+  ).toBe(400);
   expect((await request({ ...write, targets: [] })).status).toBe(400);
   expect((await request(write)).status).toBe(200);
   expect(mocks.apply).toHaveBeenCalledTimes(1);
@@ -97,6 +115,61 @@ it("scopes context and submits only the requested source and agent reply", async
     origin,
     [{ t: "node.put", id: "card", node: { source: "New" } }],
     expect.objectContaining({ name: "Claude Code", agent: true }),
-    expect.objectContaining({ revision: 3, summary: "Changed" }),
+    expect.objectContaining({ revision: 3, contextRevision: 3, summary: "Changed" }),
   );
+});
+
+it("guards file memory, validates explicit writes and reports concurrent saves", async () => {
+  const path = "/api/files/file/memory";
+  const change = {
+    version: 1,
+    origin: "member",
+    revision: 3,
+    action: "save",
+    rule: { key: "rowHeight", value: 40 },
+    pageId: null,
+    source: null,
+  };
+  const env = { ALLOWED_HOSTS: "design.example" } as Env;
+
+  function patch(data: object, from = origin) {
+    return app.request(
+      origin + path,
+      {
+        method: "PATCH",
+        headers: { origin: from },
+        body: JSON.stringify(data),
+      },
+      env,
+    );
+  }
+
+  expect((await app.request("https://design.example" + path, {}, env)).status).toBe(403);
+  expect((await patch(change, "null")).status).toBe(403);
+  expect((await patch(change, "https://other.example")).status).toBe(403);
+  expect((await app.request(origin + "/api/shared/token/memory", {}, env)).status).toBe(404);
+  mocks.fileFor.mockResolvedValueOnce(null);
+  expect((await patch(change)).status).toBe(404);
+
+  for (const extra of [
+    { text: "arbitrary" },
+    { version: 2 },
+    { rule: { key: "rowHeight", value: "40px" } },
+    { rule: { key: "density", value: "unknown" } },
+    { libraryId: "other" },
+    { source: { id: "a" } },
+  ]) {
+    expect((await patch({ ...change, ...extra })).status).toBe(400);
+  }
+
+  expect(mocks.update).not.toHaveBeenCalled();
+  expect(await (await app.request(origin + path, {}, env)).json()).toEqual({
+    version: 1,
+    revision: 3,
+    preferences: [],
+  });
+  mocks.update.mockReturnValueOnce({ revision: 4, preferences: [{ rule: change.rule }] });
+  expect((await patch(change)).status).toBe(200);
+  expect((await patch(change)).status).toBe(409);
+  expect(mocks.update).toHaveBeenCalledWith(change);
 });

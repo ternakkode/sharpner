@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyBrand, type Actor, type Op, type ServerMsg } from "../shared/types";
+import { staleRule } from "../shared/memory";
 import { foundations } from "../shared/design-system";
 
 vi.mock("cloudflare:workers", () => ({ DurableObject: class { constructor(readonly ctx: DurableObjectState, readonly env: Env) {} } }));
@@ -123,5 +124,119 @@ describe("Design System page persistence", () => {
     expect(rev("uses-tabs")).toBe(before.tabs);
     expect(rev("uses-tab")).toBe(before.tab + 1);
     expect(rev("uses-bar")).toBe(before.bar + 1);
+  });
+});
+
+describe("Chat memory", () => {
+  const base = { version: 1, action: "save", origin: "member", pageId: null, source: null,
+    rule: { key: "rowHeight", value: 40 } } as const;
+
+  it("keeps explicit choices across wakes, scopes them by page and rejects concurrent changes", async () => {
+    const { room, apply, wake, page } = fixture("project");
+    const other = fixture("unrelated");
+
+    await apply([{ t: "page.put", page: { id: "second", name: "Bugs", sort: 2 } }]);
+    const read = async (pageId: string) => (await wake().chatContext({
+      pageId, targets: [], messages: [{ author: "member", body: "Try a spacious board this time" }],
+    })).context.memory.preferences;
+
+    expect(await read(page.id)).toEqual([]);
+    const save = { ...base, revision: (await room.memory()).revision };
+    const [first, concurrent] = await Promise.all([room.updateMemory(save), room.updateMemory(save)]);
+
+    expect(concurrent).toBeNull();
+    expect((await other.room.memory()).preferences).toEqual([]);
+    const revision = first!.revision;
+
+    expect(await room.updateMemory({ ...save, revision, pageId: "missing" })).toBeNull();
+    expect(await room.updateMemory({ ...save, revision, source: { id: "foreign", rev: 1 } })).toBeNull();
+    await expect(room.updateMemory({ ...save, revision })).rejects.toThrow("already exists");
+    const id = first!.preferences[0]!.id;
+    const second = (await room.updateMemory({ ...save, revision, pageId: page.id, rule: { key: "rowHeight", value: 52 } }))!;
+    const edited = (await wake().updateMemory({ ...save, revision: second.revision, id, rule: { key: "rowHeight", value: 36 } }))!;
+
+    expect((await read(page.id)).map((p) => p.rule.value)).toEqual([52]);
+    expect((await read("second")).map((p) => p.rule.value)).toEqual([36]);
+    expect(await room.updateMemory({ version: 1, action: "forget", revision, id })).toBeNull();
+    await room.updateMemory({ version: 1, action: "forget", revision: edited.revision, id });
+    expect(await read("second")).toEqual([]);
+    expect((await wake().memory()).preferences).toHaveLength(1);
+  });
+
+  it("discovers resolved components on a blank page without importing library memory or editable targets", async () => {
+    const library = fixture("library"), file = fixture("product");
+
+    await library.apply([
+      { t: "brand.set", brand: { name: "Studio" } },
+      { t: "node.put", id: "button", node: { pageId: library.page.id, kind: "component", name: "Button", source: "Shadowed" } },
+      { t: "node.put", id: "toolbar", node: { pageId: library.page.id, kind: "component", name: "Issue Toolbar", source: "<x-button label='Add'></x-button><slot/>" } },
+      { t: "node.put", id: "tokens", node: { pageId: library.page.id, kind: "tokens", source: "--accent: blue" } },
+    ]);
+    await library.room.updateMemory({ ...base, revision: (await library.room.memory()).revision, reason: "Private" });
+    await file.room.setLibrary("product", "library");
+    const pageId = file.page.id;
+
+    await file.apply([
+      { t: "page.put", page: { id: "blank", name: "Bugs", sort: 2 } },
+      { t: "brand.set", brand: { name: "Acme" } },
+      { t: "node.put", id: "button", node: { pageId, kind: "component", name: "Button", description: "Primary action", source: "<button>{{label}}</button>" } },
+      { t: "node.put", id: "draft", node: { pageId, kind: "frame", name: "Draft", source: "Never include" } },
+      { t: "node.put", id: "approved", node: { pageId, kind: "frame", name: "Issues", source: "<x-issue-toolbar/>" + "x".repeat(8000) } },
+    ]);
+    file.room.approve("product", ["approved"], true, member);
+    const input = { pageId: "blank", targets: [], messages: [{ author: "member", body: "Make an issue toolbar" }] };
+    const current = file.wake();
+    const { context } = await current.chatContext(input);
+
+    expect(context.nodes).toEqual([]);
+    expect(context.design).toMatchObject({ tokens: "--accent: blue", components: [
+      { tag: "x-issue-toolbar" }, { tag: "x-button", html: "<button>{{label}}</button>" },
+    ] });
+    expect(context.memory).toMatchObject({
+      brand: { name: "Acme" }, library: { brand: { name: "Studio" } }, preferences: [],
+      catalog: [{ tag: "x-issue-toolbar", slot: true }, { tag: "x-button", props: ["label"], usage: "Primary action" }],
+      examples: [{ id: "approved", truncated: true }],
+    });
+    expect(context.memory.examples[0]!.source).toHaveLength(6000);
+    expect(JSON.stringify(context)).not.toMatch(/Never include|Shadowed|Private/);
+    const source = { id: "approved", rev: current.node("approved")!.rev };
+
+    expect(await current.updateMemory({ ...base, revision: context.contextRevision, source })).toBeTruthy();
+    await library.apply([{ t: "node.put", id: "toolbar", node: { source: "<nav>Updated</nav>" } }]);
+    const refreshed = await current.chatContext(input);
+
+    expect(refreshed.memory.preferences[0]).toMatchObject({ status: staleRule });
+    expect(refreshed.context.memory).toMatchObject({ preferences: [], examples: [] });
+    expect(refreshed.context.design.components[0]!.html).toBe("<nav>Updated</nav>");
+    expect(await current.updateMemory({ ...base, revision: refreshed.memory.revision, source })).toBeNull();
+  });
+
+  it("stops sending missing references and falls back to the file rule when a page exception goes stale", async () => {
+    const { room, apply, page } = fixture();
+    const pageId = page.id;
+
+    await apply([
+      { t: "node.put", id: "tokens", node: { pageId, kind: "tokens", source: "@theme { --color-ink: black; --color-moss: green }" } },
+      { t: "node.put", id: "button", node: { pageId, kind: "component", name: "Button", source: "<button/>" } },
+    ]);
+    const input = { pageId, targets: [], messages: [] };
+    const save = async (value: string, local = false) => room.updateMemory({ ...base, revision: (await room.memory()).revision,
+      pageId: local ? pageId : null, origin: "design-dna", rule: { key: value.startsWith("--") ? "primaryColor" : "primaryAction", value } });
+
+    expect(await save("--color-fake")).toBeNull();
+    await save("--color-ink");
+    await save("--color-moss", true);
+    await save("x-button");
+    const before = await room.chatContext(input);
+
+    expect(before.context.memory.preferences.map((p) => p.rule.value)).toEqual(["x-button", "--color-moss"]);
+    await apply([
+      { t: "node.put", id: "tokens", node: { source: "@theme { --color-ink: black }" } },
+      { t: "node.del", ids: ["button"] },
+    ]);
+    const after = await room.chatContext(input);
+
+    expect(after.memory.preferences.map((p) => p.staleReason)).toEqual([undefined, "Token missing", "Component missing"]);
+    expect(after.context.memory.preferences.map((p) => p.rule.value)).toEqual(["--color-ink"]);
   });
 });

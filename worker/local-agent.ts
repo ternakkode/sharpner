@@ -1,7 +1,6 @@
 import { Hono, type HonoRequest } from "hono";
-import { hasSource, providers, type SelectionContext } from "../shared/agent";
+import { providers } from "../shared/agent";
 import { localRequest } from "../shared/chat-schema";
-import { scopeDesign } from "../shared/component-scope";
 import type { Op } from "../shared/types";
 import { fileFor, room } from "./data";
 import { MEMBER } from "./member";
@@ -73,6 +72,7 @@ localAgent.post("/files/:id/local-agent", async (c) => {
       pageId,
       targets: body.targets,
       summary: body.summary,
+      contextRevision: body.contextRevision,
     });
 
     return c.json({ created: created.map((n) => n.id) });
@@ -90,38 +90,21 @@ localAgent.post("/files/:id/local-agent", async (c) => {
     return c.json({ error: "This conversation changed. Send a new message to continue." }, 409);
   }
 
-  const nodes = await Promise.all(
-    body.targets.map(async ({ id, rev }) => {
-      const node = await stub.node(id);
-
-      if (!node || node.rev !== rev || node.pageId !== pageId)
-        throw new Error("The selection changed. Try again with the current design.");
-
-      if (!hasSource(node.kind)) throw new Error("Select frames, components or token sheets.");
-
-      const { name, kind, width, height, source } = node;
-
-      return { id, rev, name, kind, width, height, source };
-    }),
-  );
-  const { tokens, components } = await stub.designSystem();
-  const design = scopeDesign(nodes.map((n) => n.source).join("\n"), { tokens, components });
-
   const messages = thread.messages
     .slice(-16)
     .map((m) => ({ author: m.author.agent ? "agent" : "member", body: m.body }));
   const pin = thread.anchor.unpinned ? undefined : { x: thread.anchor.x, y: thread.anchor.y };
 
   const references = await selectedReferences(c.env.DB, file.id, body.referenceIds);
+  const { context, renderComponents } = await stub.chatContext(
+    {
+      pageId,
+      targets: body.targets,
+      messages,
+      pin,
+    },
+    true,
+  );
 
-  const context = { nodes, design, messages, page: page.name, pin, references } satisfies SelectionContext;
-
-  // Drafts can introduce tags outside the prompt's scope. Only the local renderer gets these definitions.
-  return c.json({ ...context, renderComponents: renderComponents(components) });
+  return c.json({ ...context, references, renderComponents });
 });
-
-function renderComponents(components: SelectionContext["design"]["components"]) {
-  const size = components.reduce((total, c) => total + c.tag.length + c.html.length, 0);
-
-  return components.length <= 2000 && size <= 2_000_000 ? components : null;
-}
