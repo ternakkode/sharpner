@@ -62,7 +62,7 @@ type Chat = {
   pending: string | null;
   failure: Failure | null;
   choose: (next: Provider) => void;
-  run: (thread: Attempt, scope: Scope) => Promise<void>;
+  run: (thread: Attempt, scope: Scope, signal?: AbortSignal) => Promise<string | undefined>;
   stop: () => void;
 };
 export function useChat(context?: ChatContext): Chat {
@@ -77,10 +77,12 @@ export function useChat(context?: ChatContext): Chat {
   current.current = context;
   useEffect(() => () => request.current?.abort(), []);
 
-  const run = async ({ id, revision }: Attempt, scope: Scope) => {
+  const run = async ({ id, revision }: Attempt, scope: Scope, voice?: AbortSignal) => {
     if (!context || request.current || scope.error) return;
 
     const controller = new AbortController();
+
+    const signal = voice ? AbortSignal.any([controller.signal, voice]) : controller.signal;
 
     request.current = controller;
     setPending(id);
@@ -88,11 +90,13 @@ export function useChat(context?: ChatContext): Chat {
     const { fileId, page } = context;
 
     try {
-      const result = await api<{ created: string[] }>("/agent/chat", {
+      const result = await api<{ created: string[]; summary: string }>("/agent/chat", {
         method: "POST",
-        signal: controller.signal,
+        signal,
         json: { fileId, pageId: page.id, threadId: id, revision, targets: scope.targets, provider },
       });
+
+      signal.throwIfAborted();
 
       if (
         result.created.length &&
@@ -101,11 +105,13 @@ export function useChat(context?: ChatContext): Chat {
       ) {
         current.current.focus(result.created);
       }
+
+      return result.summary;
     } catch (e) {
       setFailure({
         id,
         revision,
-        message: controller.signal.aborted ? "Stopped." : (e as Error).message,
+        message: signal.aborted ? "Stopped." : (e as Error).message,
       });
     } finally {
       request.current = null;

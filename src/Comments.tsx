@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { providers, type Provider } from "../shared/agent";
 import { chatScope, useChat, type ChatContext } from "./chat";
+import { Voice, type VoiceTurn } from "./Voice";
 import { Textarea } from "@/components/ui/textarea";
 
 export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft, onSelect, onNew, onClose, onCancelDraft }: {
@@ -21,6 +22,9 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
   onSelect: (thread: CommentThread | null) => void; onNew: () => void; onClose: () => void; onCancelDraft: () => void;
 }) {
   const agent = useChat(chat);
+  const posting = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [newConversation, setNewConversation] = useState(0);
   const [history, setHistory] = useState(false);
   const [filter, setFilter] = useState<"open" | "resolved">("open");
   const [detail, setDetail] = useState<CommentDetail | null>(null);
@@ -136,6 +140,7 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
   const scope = open && chat && !showHistory ? chatScope(room, chat, active?.anchor ?? draft ?? undefined) : null;
   const showList = () => { setHistory(true); onCancelDraft(); onSelect(null); };
   const newChat = () => {
+    setNewConversation(value => value + 1);
     setHistory(false);
     onCancelDraft();
     onSelect(null);
@@ -143,33 +148,77 @@ export function CommentsPanel({ chat, room, userId, owner, open, activeId, draft
   };
   const failure = active && agent.failure?.id === active.id ? agent.failure : null;
   const pinned = draft ?? (active && !active.anchor.unpinned ? active.anchor : null);
+  const disabled = !online || saving || !!agent.pending || !!scope?.error || !!active && (!currentDetail || !!error);
+  const openNewThread = (thread: CommentThread, voice?: VoiceTurn) => {
+    if (voice) {
+      voice.created(thread.id);
+      setDrafts(previous => {
+        if (!previous[draftKey]) return previous;
+
+        const next = { ...previous, [`reply:${thread.id}`]: previous[draftKey] };
+
+        delete next[draftKey];
+
+        return next;
+      });
+    }
+
+    onCancelDraft();
+    onSelect(thread);
+  };
+
+  const send = async (body: string, mentions: string[], voice?: VoiceTurn) => {
+    if (!chat || !scope || disabled || posting.current) throw new Error("Chat is unavailable.");
+
+    const signal = voice?.signal;
+
+    posting.current = true;
+    setSaving(true);
+
+    try {
+      const thread = active ? await room.replyComment(active.id, body, mentions) :
+        await room.createComment(draft ?? { pageId: chat.page.id, nodeId: null, x: 0, y: 0, unpinned: true }, body, mentions);
+
+      if (signal?.aborted) return;
+
+      if (!active) openNewThread(thread, voice);
+
+      setDetail(thread);
+      const reply = agent.run(thread, scope, signal);
+
+      if (voice) return reply;
+    } finally {
+      posting.current = false;
+      setSaving(false);
+    }
+  };
+
   const chatBox = chat && scope && <div className="comment-reply chat-box">
     {agent.pending && <div className="chat-progress" role="status"><IconSparkles aria-hidden />
       {providers[agent.provider]} {agent.pending === active?.id ? "is working…" : "is working in another chat…"}
       <Button variant="secondary" size="sm" onClick={agent.stop}>Stop</Button>
     </div>}
     {failure && active && !agent.pending && <div className="chat-failure" role="alert">{failure.message}
-      {failure.revision === active.revision && <Button variant="secondary" size="sm" disabled={!online || !!scope.error} onClick={() => void agent.run(active, scope)}>Retry</Button>}
+      {failure.revision === active.revision && <Button variant="secondary" size="sm" disabled={disabled} onClick={() => void agent.run(active, scope)}>Retry</Button>}
     </div>}
-    <div className="chat-target">
-      {pinned && <IconMapPin aria-hidden />}
-      <span>{scope.error ?? (pinned ? label(pinned) : scope.label)}</span>
-      {draft && <Button variant="ghost" size="icon-sm" aria-label="Remove pin" onClick={onCancelDraft}><IconX aria-hidden /></Button>}
+    <div className="flex flex-wrap items-center gap-2 pb-2">
+      <div className="chat-target flex-1 min-w-0 pb-0!">
+        {pinned && <IconMapPin aria-hidden />}
+        <span>{scope.error ?? (pinned ? label(pinned) : scope.label)}</span>
+        {draft && <Button variant="ghost" size="icon-sm" aria-label="Remove pin" onClick={onCancelDraft}><IconX aria-hidden /></Button>}
+      </div>
+      {agent.provider === "codex" && online && <Voice key={JSON.stringify([chat.fileId, chat.page.id, newConversation])}
+        thread={active?.id} target={JSON.stringify([draft, scope])} disabled={disabled}
+        send={(text, turn) => send(text, [], turn)} />}
     </div>
     <CommentComposer key={active?.id ?? draftKey} {...composer(active ? `reply:${active.id}` : draftKey)}
       label="Message" placeholder="Describe a change or ask a question…" submit="Send"
-      disabled={!online || !!agent.pending || !!scope.error || !!active && (!currentDetail || !!error)}
-      controls={<NativeSelect aria-label="Agent" value={agent.provider} disabled={!!agent.pending}
+      disabled={disabled}
+      controls={<NativeSelect aria-label="Agent" value={agent.provider} disabled={saving || !!agent.pending}
         onChange={e => agent.choose(e.target.value as Provider)}>
         {Object.entries(providers).map(([id, name]) => <NativeSelectOption key={id} value={id}>{name}</NativeSelectOption>)}
       </NativeSelect>}
-      onSubmit={async (body, mentions) => {
-        const thread = active ? await room.replyComment(active.id, body, mentions) :
-          await room.createComment(draft ?? { pageId: chat.page.id, nodeId: null, x: 0, y: 0, unpinned: true }, body, mentions);
-        if (!active) { onCancelDraft(); onSelect(thread); }
-        setDetail(thread);
-        void agent.run(thread, scope);
-      }} />
+      onSubmit={async (body, mentions) => { await send(body, mentions); }} />
   </div>;
 
   return <aside ref={panel} id="comments-panel" hidden={!open} className={`comments-panel panel${chat ? " chat-panel" : ""}`} aria-label={chat ? "Chat" : "Comments"} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Escape") { e.preventDefault(); onClose(); } }} onPointerDown={(e) => e.stopPropagation()}>

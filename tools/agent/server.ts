@@ -3,17 +3,19 @@ import type { Plugin, PreviewServer, ViteDevServer } from "vite";
 import type { SelectionContext } from "../../shared/agent";
 import { chatRequest, localRequest } from "../../shared/chat-schema";
 import type { z } from "zod";
+import { voiceRelay } from "./voice";
 import { askAgent } from "./acp";
 import { designPrompt, readEdits } from "./edits";
 
 export function localChat(): Plugin {
+  const voice = voiceRelay();
   const running = new Set<string>();
 
   function install(server: PreviewServer | ViteDevServer) {
     server.middlewares.use((req, res, next) => {
-      if (req.url !== "/api/agent/chat") return next();
+      if (req.url !== "/api/agent/chat" && req.url !== "/api/agent/voice") return next();
 
-      void handle(req, res, running);
+      void handle(req, res, running, voice);
     });
   }
 
@@ -41,7 +43,12 @@ function isLocalEditor(req: IncomingMessage) {
   );
 }
 
-async function handle(req: IncomingMessage, res: ServerResponse, running: Set<string>) {
+async function handle(
+  req: IncomingMessage,
+  res: ServerResponse,
+  running: Set<string>,
+  voice: ReturnType<typeof voiceRelay>,
+) {
   res.setHeader("Content-Type", "application/json");
   res.setHeader("Cache-Control", "no-store");
 
@@ -67,6 +74,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, running: Set<st
       if (json.length > 16_384) throw new Error("Chat request too large.");
     }
 
+    if (req.url === "/api/agent/voice") {
+      await voice(json, res).catch(() => {
+        if (!res.destroyed) res.writeHead(400).end(JSON.stringify({ error: "Voice unavailable." }));
+      });
+
+      return;
+    }
+
     const input = chatRequest.safeParse(JSON.parse(json));
     if (!input.success) throw new Error("Invalid chat request.");
 
@@ -90,9 +105,13 @@ async function handle(req: IncomingMessage, res: ServerResponse, running: Set<st
       const answer = readEdits(context, text);
 
       signal.throwIfAborted();
-      const result = await worker(url, { action: "apply", ...turn, targets, ...answer }, signal);
+      const result = await worker<{ created: string[] }>(
+        url,
+        { action: "apply", ...turn, targets, ...answer },
+        signal,
+      );
 
-      res.end(JSON.stringify(result));
+      res.end(JSON.stringify({ ...result, summary: answer.summary }));
     } finally {
       running.delete(turn.threadId);
     }
