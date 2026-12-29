@@ -1,11 +1,17 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
-import { IconCheck as Check, IconChevronDown as ChevronDown, IconFileText as FileText, IconLayoutGrid, IconLink as Link2, IconPencil as Pencil, IconSparkles, IconComponents, IconKeyboard, IconMessageCircle, IconPlayerPlay, IconEye, IconEyeOff, IconSearch } from "@tabler/icons-react";
+import { IconCheck as Check, IconChevronDown as ChevronDown, IconFileText as FileText, IconLayoutGrid, IconLink as Link2, IconPencil as Pencil, IconSparkles, IconComponents, IconKeyboard, IconMessageCircle, IconPlayerPlay, IconEye, IconEyeOff, IconSearch, IconHistory } from "@tabler/icons-react";
 import { api, localChat, HttpError, type FileInfo, type User } from "./api";
 import { openFile, type FileMeta } from "./file-opening";
 import { Avatar } from "./Avatar";
+import { FlowDialog } from "./flow/FlowDialog";
+import { ImplementationNotes } from "./ImplementationNotes";
+import { VersionHistory } from "./VersionHistory";
+import { FrameReview } from "./FrameReview";
+import { providers } from "../shared/agent";
+import { useChat } from "./chat";
 import { CommentsPanel } from "./Comments";
 import { ApprovalButton, DesignDates } from "./Approval";
-import type { CommentAnchor, CommentThread } from "../shared/types";
+import type { CanvasNode, CommentAnchor, CommentDetail, CommentThread } from "../shared/types";
 import { peopleInFile } from "./presence";
 import { Canvas } from "./Canvas";
 import { canInteract } from "./canvas-render-plan";
@@ -127,6 +133,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
   const [draftComment, setDraftComment] = useState<CommentAnchor | null>(null);
   const [commentFocus, setCommentFocus] = useState<{ id: string; request: number } | null>(null);
+  const [dialog, setDialog] = useState<"versions" | "flow" | "notes" | null>(null);
   const [helpOpen, setHelpOpen] = useState<boolean | null>(null);
   // Hide UI clears the notches, toolbars and comments column off the canvas. Starting or opening a comment brings them back.
   const [uiHidden, setUiHidden] = useState(false);
@@ -141,6 +148,27 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
+  const stage = useRef<HTMLElement>(null);
+  const inspectButton = useRef<HTMLButtonElement>(null);
+  const returnToInspect = useRef(false);
+  const [inspecting, setInspecting] = useState<CanvasNode | null>(null);
+  const stopInspect = () => {
+    setInspecting(null);
+    if (narrow) setCommentsOpen(false);
+    returnToInspect.current = true;
+  };
+  useEffect(() => {
+    if (!inspecting) {
+      if (returnToInspect.current) inspectButton.current?.focus({ preventScroll: true });
+      returnToInspect.current = false;
+      return;
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector('[role="dialog"], [role="menu"]')) stopInspect();
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [inspecting, narrow]);
   const [interactionId, setInteractionId] = useState<string | null>(null);
   const playableRef = useRef<string | null>(null);
   const [hideComponents, setHideComponents] = useHiddenComponents();
@@ -158,7 +186,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   // Playback ends when its design leaves the page or is deleted, on comment mode or disconnection,
   // when a member selects something else, and when the tab is hidden.
   const playingNode = interactionId ? room.nodes.get(interactionId) : undefined;
-  const playbackValid = !!playingNode && canInteract(playingNode) && playingNode.pageId === page?.id && !commentMode && room.status === "open" &&
+  const playbackValid = dialog !== "flow" && !!playingNode && canInteract(playingNode) && playingNode.pageId === page?.id && !commentMode && room.status === "open" &&
     (readOnly || liveSelection.includes(playingNode.id));
   useEffect(() => { if (interactionId && !playbackValid) setInteractionId(null); }, [interactionId, playbackValid]);
   useEffect(() => {
@@ -213,7 +241,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   }, [readOnly, linkedComment, room.status]);
 
   useEffect(() => {
-    if (readOnly || interactionId) return;
+    if (readOnly || interactionId || inspecting) return;
     const key = (event: KeyboardEvent) => {
       if ((event.target as HTMLElement).closest?.("input,textarea,[contenteditable=true],[role=dialog],[role=menu]")) return;
       if (event.key === "Escape") { setCommentMode(false); setCommentsOpen(false); }
@@ -230,7 +258,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [readOnly, draftComment, interactionId, commentMode, room.status]);
+  }, [readOnly, draftComment, interactionId, inspecting, commentMode, room.status]);
 
   useEffect(() => {
     if (!page) return;
@@ -241,6 +269,21 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   // Drop selected nodes that no longer exist, and share the selection with agents and peers.
   useEffect(() => room.setPresence({ selection: liveSelection }), [liveSelection.join(",")]);
 
+  const inspectingId = inspecting && chat && commentsOpen && !uiHidden && !interactionId && !commentMode &&
+    page?.id === inspecting.pageId && liveSelection.length === 1 && liveSelection[0] === inspecting.id &&
+    room.nodes.get(inspecting.id)?.kind === "frame" ? inspecting.id : undefined;
+  useEffect(() => { if (!inspectingId) setInspecting(null); }, [inspectingId]);
+  const selected = (marqueeSelection ?? liveSelection).flatMap((id) => hidden(id) ? [] : room.nodes.get(id) ?? []);
+  const chatContext = chat && page ? { fileId: file.id, page, selection: selected, focus: focusNodes,
+    inspect: inspectingId && inspecting && stage.current ? { session: inspecting, stage: stage.current, close: stopInspect } : undefined } : undefined;
+  const conversation = useState(0);
+  const details = useState<CommentDetail | null>(null);
+  const active = activeCommentId ? room.comments.get(activeCommentId) : undefined;
+  const detail = details[0];
+  const lastAgent = !active?.chat && detail?.id === active?.id && detail?.messages.findLast(m => m.author.agent)?.author.name;
+  const legacy = lastAgent === providers.claude ? "claude" : lastAgent === providers.codex ? "codex" : undefined;
+  const draftKey = `new:${file.id}:${page?.id}:${conversation[0]}`;
+  const agent = useChat(chatContext, activeCommentId ?? draftKey, active?.chat ?? (legacy && { provider: legacy }));
   const commentsShown = !readOnly && commentsOpen && !commentMode && !uiHidden;
   useEffect(() => { if (commentsShown) setCommentsVisited(true); }, [commentsShown]);
   const openComments = useMemo(() => {
@@ -262,7 +305,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   };
 
   const people = !readOnly && !uiHidden && room.status === "open" ? peopleInFile(room.peers.values(), { id: user.id, name: user.name, avatar: user.avatar_url }, page?.id ?? null) : [];
-  const selected = (marqueeSelection ?? liveSelection).flatMap((id) => hidden(id) ? [] : room.nodes.get(id) ?? []);
+  const online = room.status === "open";
   const playable = selected.length === 1 && canInteract(selected[0]) ? selected[0]! : null;
   playableRef.current = playable?.id ?? null;
   const status = room.status === "open" ? "Live" : room.status === "connecting" ? "Connecting" : "Reconnecting";
@@ -275,10 +318,10 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
   return (
     <div className={cn("editor shell", commentsShown && "comments-open", uiHidden && "ui-hidden")} ref={trackKeyboardInset}>
-      <main className={cn("stage", commentsShown && "comments-open")}>
+      <main ref={stage} className={cn("stage", commentsShown && "comments-open")}>
         {page ? (
           <Canvas key={page.id} room={room} fileId={file.id} pageId={page.id} selection={liveSelection} selectionFocus={selectionFocus} onSelect={selectNodes} onMarqueeSelection={setMarqueeSelection} readOnly={readOnly} hideComponents={hidingComponents}
-            interactionId={playbackValid ? interactionId : null} onInteract={setInteractionId}
+            inspectingId={inspectingId} interactionId={playbackValid ? interactionId : null} onInteract={setInteractionId}
             commentMode={commentMode} chatOpen={chat && commentsShown} onChat={chat ? openChat : undefined} onCommentMode={readOnly ? undefined : changeCommentMode}
             activeCommentId={activeCommentId} commentFocus={commentFocus} onOpenComment={selectComment} draftComment={commentsOpen ? draftComment : null}
             onPlaceComment={placeComment} />
@@ -305,9 +348,25 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
             <span className="selection-name" title={selected.length === 1 ? selected[0]!.name : undefined}>{selected.length === 1 ? selected[0]!.name : `${selected.length} selected`}</span>
             {!chat && <span className="selection-agents">visible to agents</span>}
             {selected.length === 1 && <DesignDates node={selected[0]!} />}
+            {chatContext && selected.length === 1 && selected[0]!.kind === "frame" && (
+              <FrameReview online={online} key={selected[0]!.id} frame={selected[0]!} chat={chatContext} agent={agent} room={room}
+                onThread={(thread) => { setDraftComment(null); selectComment(thread); }} />
+            )}
             {selected.length === 1 && <ApprovalButton room={room} node={selected[0]!} />}
+            {chat && playable?.kind === "frame" && (
+              <Button ref={inspectButton} size="lg" variant="secondary" className="selection-action inspect-action" disabled={room.status !== "open"}
+                onClick={() => {
+                  setInspecting(playable);
+                  const anchor = activeCommentId && room.comments.get(activeCommentId)?.anchor;
+                  if (anchor && !anchor.unpinned && anchor.nodeId !== playable.id) setActiveCommentId(null);
+                  setDraftComment(null);
+                  openChat();
+                }}>
+                <IconSearch aria-hidden />Inspect
+              </Button>
+            )}
             {playable && <Tooltip><TooltipTrigger asChild>
-              <Button size="lg" className="selection-action" disabled={room.status !== "open"} onClick={() => setInteractionId(playable.id)}>
+              <Button size="lg" className="selection-action" disabled={!online} onClick={() => setInteractionId(playable.id)}>
                 <IconPlayerPlay aria-hidden />Interact<kbd className="selection-kbd" aria-hidden>↵</kbd>
               </Button>
             </TooltipTrigger><TooltipContent side="top">Try clicks, typing and scrolling. Nothing you do is saved. <Kbd>Enter</Kbd>, or click the design again.</TooltipContent></Tooltip>}
@@ -315,7 +374,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
         )}
       </main>
       {!readOnly && (commentsShown || commentsVisited) && (
-        <EditorComments chat={chat && page ? { fileId: file.id, page, selection: selected, focus: focusNodes } : undefined} room={room} userId={user.id} owner={meta.workspace.role === "owner"} open={commentsShown} activeId={activeCommentId} draft={draftComment}
+        <EditorComments conversation={conversation} details={details} agent={agent} chat={chatContext} room={room} userId={user.id} owner={meta.workspace.role === "owner"} open={commentsShown} activeId={activeCommentId} draft={draftComment}
           onSelect={selectComment} onNew={startComment} onClose={closeComments} onCancelDraft={() => setDraftComment(null)} />
       )}
       {/* Keyboard interaction with the notches and their panels (portaled, but still React children) must not select, delete, or pan the canvas. */}
@@ -348,6 +407,9 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
               <DropdownMenuSeparator />
               {!readOnly && <>
                 <DropdownMenuItem onSelect={() => { pendingFileAction.current = () => void renameFile(); }}><Pencil aria-hidden />Rename file…</DropdownMenuItem>
+                {chat && <DropdownMenuItem onSelect={() => { pendingFileAction.current = () => setDialog("flow"); }}><IconPlayerPlay aria-hidden />Prototype flow</DropdownMenuItem>}
+                {chat && <DropdownMenuItem onSelect={() => { pendingFileAction.current = () => setDialog("notes"); }}><FileText aria-hidden />Implementation notes</DropdownMenuItem>}
+                {chat && <DropdownMenuItem onSelect={() => { pendingFileAction.current = () => setDialog("versions"); }}><IconHistory aria-hidden />Version history</DropdownMenuItem>}
                 <DropdownMenuSeparator />
               </>}
               <DropdownMenuCheckboxItem checked={!hideComponents} onSelect={(event) => event.preventDefault()} onCheckedChange={(show) => {
@@ -421,6 +483,9 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
           </DockPanel>
         </nav>
       </div>}
+      {chat && <FlowDialog fileId={file.id} room={room} selected={selected[0]?.id} open={dialog === "flow"} onClose={() => setDialog(null)} />}
+      {chat && <ImplementationNotes fileId={file.id} room={room} selected={selected} open={dialog === "notes"} onClose={() => setDialog(null)} />}
+      {chat && <VersionHistory fileId={file.id} open={dialog === "versions"} onClose={() => setDialog(null)} />}
       {helpOpen !== null && <ResponsiveDialog title="Canvas controls" open={helpOpen} onOpenChange={setHelpOpen}>
         <div className="canvas-help">
           <div className="touch-help">

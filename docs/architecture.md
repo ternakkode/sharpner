@@ -12,6 +12,7 @@ Durable Object to serialize edits and fan out changes.
 | `src/Home.tsx` | Workspace file grid, search, and agent connection |
 | `src/search.ts` | Search matching: files by name and library name, pages by name, description and section |
 | `src/Editor.tsx` | File lifecycle, page organization, sharing, and presence |
+| `src/Memory.tsx`, `shared/memory.ts`, `worker/memory*.ts`, `worker/chat-context.ts` | Local Chat rules, storage, preview and provider context |
 | `src/Comments.tsx`, `src/chat.ts` | Chat, pinned conversations, selection context, history and mentions |
 | `tools/agent/`, `worker/local-agent.ts` | Local Vite server, ACP adapters and conditional FileRoom writes |
 | `src/Notifications.tsx` | The mention bell on Home and in the file, backed by `src/notification-store.ts` |
@@ -323,7 +324,8 @@ Links without a target retain the remembered-page behavior.
 ## Local Chat
 
 The editor saves the member's message through the comment routes, then posts
-the file, page, thread revision, provider and target revisions to `/api/agent/chat`.
+the file, page, thread revision, provider, optional model and effort, and target
+revisions to `/api/agent/chat`.
 A page conversation stores `unpinned: true` in the anchor JSON and contributes
 no pin to navigation bounds. Old anchors remain pinned. History and replies
 use the same member-only broadcasts as comments.
@@ -334,20 +336,180 @@ The Worker route `/api/files/:id/local-agent` runs behind both guards, requires
 the numeric loopback host and a local agent header, and refuses Origin and
 Sec-Fetch-Site headers. Local processes on the machine are trusted.
 
-Each turn starts a fresh ACP session in a temporary directory with an empty
-server list. The bridge reads Codex's configured server list to disable those
-entries for this turn. It requests read-only Codex and disables shell tools.
+Inspect opens a separate, scripts-only sandbox for one selected frame. Only
+the inspection bridge, Tailwind and component renderer receive a script nonce.
+The projection marks authored elements by source offset. The parent checks
+the sending window, channel and offset. A pick adds an element target to Chat.
+The local agent requires the file editor referrer and maps that target again
+against the revision it reads from the Worker. It accepts plain text, text
+colour and padding from either the visual controls or a structured ACP reply.
+A simple slot or text prop can change on an instance. Shared definitions and
+generated interiors stay read-only. Apply uses the local agent directly and
+saves the same restorable Chat version as a provider edit.
+
+Both Chat and `/api/agent/options` require the local file editor referrer.
+The options route checks file access without reading design content. Opening **Model & effort**
+requests the adapter’s `session/options` or uses a temporary non-persistent
+session to preview a model change. The bridge returns only model and reasoning
+effort names and values. It validates choices against the actual session, sets
+the model first, then validates effort against the updated list. It accepts
+only `model`, Codex’s `reasoning_effort` and Claude’s `effort` config IDs.
+The adapter supplies defaults. Each saved reply updates the conversation’s
+last provider and that provider’s choices in the comment summary.
+
+FileRoom stores one private binding per thread and provider in SQLite metadata.
+The Worker validates the file, page, thread and revision before taking the binding.
+Only a committed reply with no held draft restores it. A stopped, failed or stale
+turn can therefore leave a local CLI transcript but cannot resume that partial
+work. Deleting a reply, thread or its page removes the affected bindings. The
+agent may retain source, drafts and previously sent references, even after deletion.
+The bridge never lists CLI sessions. Binding details stay out of the browser,
+the design prompt and the comment broadcasts.
+
+The bridge launches a bounded process per request. It checks for a single active
+login and compares a digest scoped to the file, thread, provider, login details
+and local login file metadata. It never reads the login file contents. A refresh
+can invalidate a binding. When supported it uses `session/resume`, or `session/load`
+and ignores replay. Only text from the active session during a prompt is a reply.
+A missing binding or unavailable resume starts a fresh session with recent file
+history. An unverified login or unsupported resume uses a non-persistent session.
+Chat reports these fallbacks. Each turn gives the agent current Sharpner context
+and uses the same session for its optional visual repair.
+
+The temporary working directory is recreated at the same path for a resumed
+session. Each session gets an empty server list. The bridge reads Codex's
+configured server list to disable those entries for this turn. It requests
+read-only Codex and disables shell tools.
 Claude Code receives an empty tool list and strict server configuration.
 The ACP client grants no permissions. The CLI handles sign-in. No Sharpner
 MCP calls carry the chat, designs or edits.
 
-The provider receives up to 16 messages, up to 20 targeted sources, tokens and
-referenced components. The request fits within 200,000 serialized characters.
+The provider receives up to 16 messages, up to 20 targeted sources, tokens,
+referenced components and file memory. The serialized design context is capped at
+200,000 characters. Up to three selected references travel in separate ACP blocks.
+The local server reads them from the file's D1 records after checking the editor
+referrer. The same selection accompanies a repair. Reference images and renderer
+definitions stay out of the text prompt and the stored conversation.
 The bridge accepts a reply, ordered exact replacements and up to six new frames.
 It binds replacements to target indices and generates new frame IDs on the Worker.
-FileRoom checks the conversation and target revisions inside the same transaction
+FileRoom checks the conversation, context and target revisions inside the same transaction
 that writes the agent reply and edits. The normal sync updates all open canvases.
 A stop before submission discards partial output. A committed turn stays saved.
+
+### Voice
+
+The loopback middleware accepts one capture at a time at `/api/agent/voice`.
+It starts an ephemeral Codex app-server process with isolated tools and accepts
+only the matching thread's final user transcript after receiving audio. The
+browser gets a capture ID and a transcript or a sanitized error. On disconnect
+or timeout the relay shuts down the process. Browser recognition is an explicit
+fallback when isolated realtime cannot start. Both paths use the typed Chat
+submission flow. Playback uses browser speech synthesis after FileRoom accepts
+the reply, including a failed visual check when the draft was held back.
+
+### Explore layouts
+
+`src/ExploreLayouts.tsx` posts to the same local middleware at
+`/api/agent/layouts`. Every action also requires a matching file page.
+`explore` carries a Chat request with zero or one frame target. The agent
+receives the same context and selected references once. It returns two or three
+complete sources with distinct layout names and tradeoffs. New frames share
+one viewport. Existing frames retain their identity and viewport.
+
+`tools/agent/layouts.ts` renders the options and any original together in the
+offline Chromium sandbox. It compares visible words without regard to order,
+checks for distinct container structures and screenshots, and applies the same
+visual regression rules as Chat. These checks cannot prove semantic equivalence.
+Unusable sets fail before selection without an automatic repair. Only static
+JPEG previews and descriptive metadata reach the browser.
+
+The local process holds up to eight sets for ten minutes. A file ID and a
+random single-use ID identify a set. `cancel` discards it. `choose` also
+takes a zero-based index. It reads the original turn again, checks for changed
+references and context, then submits only the stored answer to the ordinary
+revision-checked FileRoom write and version capture. The member saves any
+layout preference separately in Memory.
+
+### Prototype flow and implementation notes
+
+The local editor saves one flow per file through `worker/flow-routes.ts`.
+FileRoom checks the flow revision and the frame revisions before saving.
+The player in `src/flow/FlowPlayer.tsx` supplies the transition buttons and
+keeps input values in memory during playback. It and Inspect subscribe to
+document changes through `src/use-frame-document.ts`. Each tool pins the
+frame and only the component definitions it needs, independently of the
+visible canvas. Both wait for current sources before opening a document.
+
+`worker/notes-routes.ts` accepts selected frame revisions or a saved flow
+revision from the local file editor. `worker/implementation-notes.ts`
+checks approvals, marks changes since approval and collects current HTML,
+dependencies, page rules and state links. It omits conversations and reference
+attachments. The editor adds width checks for matching revisions from this
+session. `src/ImplementationNotes.tsx` offers the result as Markdown or JSON
+and disables downloads when the snapshot becomes stale.
+
+### File memory
+
+Local Chat stores explicit rules in the file's SQLite metadata. Opening Memory
+previews context for the current page, targets and draft. Each turn rebuilds it
+before selecting an ACP adapter. It includes file and library Brand, resolved
+tokens and components, a ranked catalog even for empty HTML, and at most two
+approved, unchanged frames from this file outside the targets. Examples include
+up to 6,000 source characters each. The catalog favors names and usage notes
+matching the request, page and rules, plus tags in the examples. Optional
+definitions and examples use the space left after target sources and their
+dependencies. Only the original targets have editable indices. The renderer
+continues to use `scopeDesign`.
+
+**Read contract.** Call `await room.memory()` on the authorized FileRoom, or
+`GET /api/files/:id/memory` from local Sharpner, for `MemorySnapshot` in
+`shared/memory.ts`. It returns `{ version: 1, revision, preferences, declined? }`.
+For notes, QA or Chat, use `effectivePreferences(snapshot, pageId)`. It selects
+active rules. Explicit member rules take priority over Design DNA. Within
+each origin, page rules override file defaults for the same topic.
+A missing token, component or page, or a changed or removed source frame,
+makes a rule stale. Check `status` and `staleReason` when showing all rules.
+Chat sends only effective rules in `context.memory.preferences`. One-time
+exceptions in messages never write memory.
+
+Each preference has an ID, a typed `rule`, a nullable `pageId` (null means file),
+an `origin` (member or reviewed design-dna suggestion), an optional short
+`reason`, and an optional frame in `source` (null or ID, name and revision).
+`rowHeight`, `gap`, `textSize` and `cornerRadius` are integer pixels.
+`accentColor` is six-digit hex with a leading #. Density, layout and loading state have
+fixed choices. Primary action uses a component tag. Fonts, primary color, radius and
+spacing use CSS token names, including the leading dashes.
+
+**Local member API.** POST to the same URL with `MemoryQuery` for a read-only
+`MemoryPreview`. PATCH with `MemoryChange` to save a reviewed choice, for example
+`{"version":1,"revision":7,"action":"save","origin":"member","rule":{"key":"rowHeight","value":36},"pageId":null,"source":null}`.
+Add `id` to edit, or send version, revision, `action: "forget"` and ID to remove
+a rule. A source input takes only `{ id, rev }`. The response is the new snapshot.
+Malformed changes or duplicate keys in one scope return 400, unavailable files
+404 and stale writes 409. Reload and review before retrying. FileRoom checks the
+revision in the write transaction. Canvas changes, approvals, library refreshes
+and memory writes can invalidate it. No rule data is broadcast to view links.
+
+### Design DNA
+
+`src/DesignDNA.tsx` requests `review: true` on the local Memory preview.
+Only then does `worker/design-dna.ts` sample default tokens (up to 64,000
+CSS characters), component tags and excerpts of up to 8,192 characters per
+frame. The sample includes up to eight unchanged approved frames from recent
+approvals and Chat targets, plus up to eight drafts in scope. Each frame has
+one vote per topic. A majority wins, with at least two votes for drafts.
+Declared definitions take priority over approved frames, then drafts.
+`src/screenshot-dna.ts` estimates color and repeated bands in a selected
+reference locally. No image enters Memory or the design prompt.
+
+PATCH `save` accepts optional `evidence` from a suggestion. The design system
+revision, source frame revisions and approvals, or the continued presence
+of the immutable screenshot ID in this file determine freshness. A system
+change conservatively invalidates all rules based on system evidence.
+PATCH `decline` and `restore` take a typed rule, version and revision.
+At most 64 declined rules are stored in the file. Neither declines nor
+evidence identifiers enter the provider context. Deleting a reference
+invalidates in-flight Chat context.
 
 ## Identity and access
 

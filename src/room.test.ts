@@ -101,6 +101,29 @@ const supply = (socket: Socket, id: string, source = `<p>${id}</p>`, rev = 1) =>
 const synced = (socket: Socket, id: string, patch: Partial<CanvasNode>) =>
   socket.receive({ type: "sync", nodes: [{ ...(room.nodes.get(id) ?? node(id)), ...patch }], by: null });
 
+it("pins only the documents used by playback, inspection and the canvas", async () => {
+  const socket = start([node("list"), node("detail", { pageId: "page_two" }), node("other"),
+    node("button", { kind: "component" }), node("unused", { kind: "component" })]);
+  room.needDocument("flow", ["detail", "button"]);
+  room.needDocument("inspect", ["other", "button"]);
+  room.needSources(["list"]);
+  await tick();
+  expect(sourceIds(socket).sort()).toEqual(["button", "detail", "list", "other"]);
+  supply(socket, "button");
+  const ready = () => room.requirements({ tokens: "", components: room.design().components.filter(c => c.tag === "x-button") }).ready;
+  expect(ready()).toBe(true);
+  synced(socket, "button", { rev: 2 });
+  expect(ready()).toBe(false);
+  supply(socket, "button", "new", 2);
+  expect(ready()).toBe(true);
+  supply(socket, "detail", "x".repeat(4_200_000));
+  expect(room.sources.has("detail")).toBe(true);
+  room.needDocument("flow", []);
+  await tick();
+  expect(room.sources.has("detail")).toBe(false);
+  expect(room.sources.has("button")).toBe(true);
+});
+
 describe("file cover selection", () => {
   it("syncs cover choices and reconnects without invalidating layout", () => {
     const socket = start([node("cover"), node("other")]);

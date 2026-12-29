@@ -183,7 +183,7 @@ describe("Chat turns", () => {
   it("saves the reply and the design once, rejects competing messages and keeps unpinned history", async () => {
     const { room, wake, pageId } = fixture();
     const thread = room.createComment("file", { pageId, nodeId: null, x: 0, y: 0, unpinned: true }, "Make a card", human);
-    const reply = { pageId, threadId: thread.id, revision: thread.revision, targets: [], summary: "Created a card" };
+    const reply = { contextRevision: (await room.memory()).revision, pageId, threadId: thread.id, revision: thread.revision, targets: [], summary: "Created a card" };
     const turn = (id: string) => room.apply("file", "http://127.0.0.1", [
       { t: "node.put", id, node: { pageId, kind: "frame", source: "<h1>Card</h1>" } },
     ], agent, reply);
@@ -200,17 +200,69 @@ describe("Chat turns", () => {
     const { room, apply, pageId, broadcasts } = fixture();
     await apply([{ t: "node.put", id: "card", node: { pageId, kind: "frame", source: "Before" } }]);
     const thread = room.createComment("file", { pageId, nodeId: "card", x: 8, y: 10 }, "Update it", human);
-    const reply = { pageId, threadId: thread.id, revision: 1, targets: [{ id: "card", rev: room.node("card")!.rev }], summary: "Done" };
+    const reply = { contextRevision: (await room.memory()).revision, pageId, threadId: thread.id, revision: 1, targets: [{ id: "card", rev: room.node("card")!.rev }], summary: "Done" };
     await apply([{ t: "node.put", id: "card", node: { source: "Newer" } }]);
     broadcasts.length = 0;
     const turn = (source: string) => room.apply("file", "http://127.0.0.1", [
       { t: "node.put", id: "card", node: { source } },
     ], agent, reply);
     await expect(turn("Stale")).rejects.toThrow("selection changed");
+    reply.contextRevision = (await room.memory()).revision;
     reply.targets[0]!.rev = room.node("card")!.rev;
     await expect(turn("x".repeat(1_000_001))).rejects.toThrow("Source exceeds");
     expect(room.node("card")!.source).toBe("Newer");
     expect(room.comment(thread.id).messageCount).toBe(1);
     expect(broadcasts).toEqual([]);
   });
+});
+
+it("rejects a reply made with forgotten context without writing a message or frame", async () => {
+  const { room, pageId } = fixture();
+  const thread = room.createComment("file", { pageId, nodeId: null, x: 0, y: 0, unpinned: true }, "Make a card", human);
+  const saved = (await room.updateMemory({ version: 1, action: "save", revision: (await room.memory()).revision,
+    origin: "member", rule: { key: "density", value: "compact" }, pageId: null, source: null }))!;
+  const reply = { contextRevision: saved.revision, pageId, threadId: thread.id, revision: thread.revision, targets: [], summary: "Done" };
+
+  await room.updateMemory({ version: 1, action: "forget", revision: saved.revision, id: saved.preferences[0]!.id });
+  await expect(room.apply("file", "http://127.0.0.1", [
+    { t: "node.put", id: "card", node: { pageId, kind: "frame", source: "Late" } },
+  ], agent, reply)).rejects.toThrow("memory changed");
+  expect(room.node("card")).toBeNull();
+  expect(room.comment(thread.id).messageCount).toBe(1);
+});
+
+it("saves choices across providers and wake, keeps sessions private and forgets them on deletion", async () => {
+  const { room, wake, pageId, broadcasts, db } = fixture();
+  const anchor = { pageId, nodeId: null, x: 0, y: 0, unpinned: true };
+  const thread = room.createComment("file", anchor, "Start", human);
+  const other = room.createComment("file", anchor, "Separate", human);
+  const binding = { sessionId: "private-codex", directory: crypto.randomUUID(), scope: "a".repeat(64) };
+  const turn = { contextRevision: (await room.memory()).revision, pageId, threadId: thread.id, targets: [], summary: "Done" };
+  const reply = (provider: "codex" | "claude", revision: number) => room.apply("file", "http://127.0.0.1", [], agent, {
+    ...turn, revision, agent: { provider, model: provider + "-model", effort: "low", binding: { ...binding, sessionId: "private-" + provider } },
+  });
+
+  await reply("codex", 1);
+  room.replyComment("file", thread.id, "Switch", human);
+  await reply("claude", 3);
+
+  const reopened = wake();
+
+  expect(reopened.comment(thread.id).chat).toEqual({
+    provider: "claude", codex: { model: "codex-model", effort: "low" }, claude: { model: "claude-model", effort: "low" },
+  });
+  expect(JSON.stringify([broadcasts, reopened.comment(thread.id)])).not.toContain("private-");
+  expect(reopened.takeChatBinding(other.id, 1, "codex")).toBeUndefined();
+  expect(() => reopened.takeChatBinding(thread.id, 3, "codex")).toThrow("changed");
+  expect(reopened.takeChatBinding(thread.id, 4, "codex")).toEqual(binding);
+  expect(wake().takeChatBinding(thread.id, 4, "codex")).toBeUndefined();
+
+  const message = room.comment(thread.id).messages[1]!;
+
+  room.deleteCommentReply("file", thread.id, message.id, human, true);
+  expect(wake().takeChatBinding(thread.id, 5, "claude")).toBeUndefined();
+  room.replyComment("file", thread.id, "Again", human);
+  await reply("codex", 6);
+  room.deleteComment("file", thread.id, human, true);
+  expect(db.prepare("SELECT v FROM meta WHERE k LIKE 'chat:%'").all()).toEqual([]);
 });

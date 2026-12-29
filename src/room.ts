@@ -1,3 +1,4 @@
+import type { WidthCheck } from "../shared/frame-review";
 import { scopeDesign } from "../shared/component-scope";
 import { selectThumbnail } from "../shared/thumbnails";
 import { reloadIfStale } from "./stale-build";
@@ -33,6 +34,7 @@ export class Room {
   comments = new Map<string, CommentThread>();
   /** Frame id -> its approval. Empty for public view links. */
   approvals = new Map<string, Approval>();
+  reviews = new Map<string, { rev: number; checks: WidthCheck[] }>();
   library: LibraryInfo | null = null;
   /** Explicit workspace-card cover; null lets the server choose automatically. */
   coverNodeId: string | null = null;
@@ -66,6 +68,7 @@ export class Room {
   private cursors = new Set<() => void>();
   private wanted = new Set<string>();
   private inflight = new Map<string, number>();
+  private documentSources = new Map<"flow" | "inspect", string[]>();
   private visibleSources = new Set<string>();
   private designNodes = new Map<string, CanvasNode>();
   private tokenIds = new Set<string>();
@@ -464,9 +467,17 @@ export class Room {
     this.scheduleFlush(true);
   }
 
+  /** Inspect and flow playback can mount a frame outside the canvas viewport. */
+  needDocument(owner: "flow" | "inspect", ids: string[]) {
+    if (ids.length) this.documentSources.set(owner, ids);
+    else this.documentSources.delete(owner);
+    this.scheduleFlush(true);
+  }
+
   private reconcileSources() {
     this.interestsChanged = false;
     const needed = new Set(this.tokenIds);
+    for (const ids of this.documentSources.values()) for (const id of ids) needed.add(id);
     for (const id of this.visibleSources) {
       needed.add(id);
       for (const child of this.dependencies.get(id) ?? []) if (this.designNodes.has(child)) needed.add(child);
@@ -587,6 +598,7 @@ export class Room {
     this.agentDone.delete(id);
     this.appeared.delete(id);
     this.approvals.delete(id);
+    this.reviews.delete(id);
     if (this.designNodes.delete(id)) this.designRevision++;
     return !!node;
   }

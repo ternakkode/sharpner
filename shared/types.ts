@@ -6,6 +6,7 @@ import { themeNames } from "./themes";
 import { previewPacingScript } from "./preview-pacing";
 import type { ThemeThumbnails } from "./thumbnails";
 import type { Approval } from "./approvals";
+import type { ChatSettings } from "./agent";
 export { tokenNames } from "./specimens";
 
 /**
@@ -101,6 +102,7 @@ export type CommentAnchor = { pageId: string; nodeId: string | null; x: number; 
 export type CommentMessage = { id: string; author: Actor; body: string; createdAt: number; mentions?: Actor[] };
 /** Lightweight pin/list metadata. firstMessage.body is an excerpt; fetch the thread for full messages. */
 export type CommentThread = {
+  chat?: ChatSettings;
   id: string; number: number; anchor: CommentAnchor; firstMessage: CommentMessage; messageCount: number;
   createdAt: number; updatedAt: number; resolvedAt: number | null; resolvedBy: Actor | null; revision: number;
 };
@@ -174,10 +176,10 @@ export function mergeDesignSystems(library: DesignSystem | null | undefined, own
  * attributes and `<slot></slot>` takes its children. Expansion waits until the document is parsed, so an
  * instance's children are always there to slot (elements can upgrade mid-parse if a tag is already defined).
  */
-const componentScript = (defs: ComponentDef[], forceStates: boolean) => {
+export function componentProgram(defs: ComponentDef[], forceStates: boolean): string {
   const byTag: Record<string, string> = {};
   for (const d of defs) byTag[d.tag] = d.html;
-  return String.raw`<script>(()=>{
+  return String.raw`(()=>{
 ${forceStates ? forceStateScript : ""}
 const C=${JSON.stringify(byTag).replace(/</g, "\\u003c")};
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
@@ -188,11 +190,12 @@ const h=d;
 const kids=this.innerHTML;this.style.display="contents";
 this.innerHTML=h.replace(/\{\{\s*([\w-]+)\s*(?:\|([^|}]*)(?:\|[^}]*)?)?\}\}/g,(_,k,v)=>esc(this.hasAttribute(k)?this.getAttribute(k):(v||"").trim())).replace(/<slot\s*\/?>(\s*<\/slot>)?/gi,()=>kids);
 ${forceStates ? `if(this.dataset.spState)SP_STATE(this,this.dataset.spState.split(" "));` : ""}
-}});})()</script>`;
-};
+}});})()`;
+}
 
 /** Wraps HTML into the document rendered inside a live iframe, in thumbnails, and in screenshots. */
-export function frameDocument(html: string, opts: { base?: string; measure?: boolean; pace?: boolean; design?: DesignSystem; compiledTailwind?: boolean; tailwindCss?: string; fontCss?: string } = {}): string {
+export function frameDocument(html: string, opts: { base?: string; measure?: boolean; pace?: boolean; design?: DesignSystem; compiledTailwind?: boolean; tailwindCss?: string; fontCss?: string; inspectNonce?: string } = {}): string {
+  const nonce = opts.inspectNonce ? ` nonce="${opts.inspectNonce}"` : "";
   // Remote @imports (web fonts) become <link>s; the rest is Tailwind CSS that defines the token utilities.
   const imports: string[] = [];
   const css = (opts.design?.tokens ?? "").replace(/@import\s+(?:url\()?\s*["']?(https?:[^"')\s]+)["']?\s*\)?[^;]*;/g, (_, href: string) => {
@@ -210,7 +213,7 @@ export function frameDocument(html: string, opts: { base?: string; measure?: boo
     `<meta charset="utf-8"><meta name="viewport" content="width=device-width">` +
     // Live previews only: bounds authored animation frames before any authored script can request one.
     (opts.pace ? previewPacingScript() : "") +
-    (opts.compiledTailwind ? `<style data-sharpner-css>${(opts.tailwindCss ?? "").replace(/<\//g, "<\\/")}</style>` : `<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.3"></script>`) +
+    (opts.compiledTailwind ? `<style data-sharpner-css>${(opts.tailwindCss ?? "").replace(/<\//g, "<\\/")}</style>` : `<script${nonce} src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.3"></script>`) +
     `<style>html,body{margin:0}body{-webkit-font-smoothing:antialiased}</style>` +
     // Prepared @font-face rules (thumbnails) replace the web-font links they were fetched from.
     (opts.fontCss ? `<style data-sharpner-fonts>${opts.fontCss.replace(/<\//g, "<\\/")}</style>` : "") +
@@ -219,7 +222,7 @@ export function frameDocument(html: string, opts: { base?: string; measure?: boo
   const probe = opts.measure
     ? `<script>(()=>{let h=0;const post=()=>{const n=Math.ceil(document.body.getBoundingClientRect().height);if(n!==h){h=n;parent.postMessage({sharpnerHeight:n},"*")}};new ResizeObserver(post).observe(document.body);addEventListener("load",post)})()</script>`
     : "";
-  const tail = (opts.design?.components.length ? componentScript(opts.design.components, forceStates) : "") + probe;
+  const tail = (opts.design?.components.length ? `<script${nonce}>${componentProgram(opts.design.components, forceStates)}</script>` : "") + probe;
   if (/^\s*(<!doctype|<html)/i.test(html)) {
     // Live previews are srcdoc documents, which never use quirks mode. Without a doctype the thumbnail
     // renderer would: <body> stretches to the viewport and auto-height nodes measure as tall as the page.

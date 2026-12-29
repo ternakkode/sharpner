@@ -1,4 +1,9 @@
-import { hasSource as isRendered, type AgentReply } from "../shared/agent";
+import { implementationNotes, type NotesFile, type NotesRequest } from "./implementation-notes";
+import { hasSource as isRendered, type AgentReply, type Provider } from "../shared/agent";
+import type { MemoryChange, MemorySnapshot } from "../shared/memory";
+import { changeMemory, readMemory, storedMemory, ruleReferences } from "./memory";
+import { designSuggestions } from "./design-dna";
+import { chatContext, type ChatInput } from "./chat-context";
 import { DurableObject } from "cloudflare:workers";
 import { BUILD } from "../shared/build";
 import puppeteer from "@cloudflare/puppeteer";
@@ -16,9 +21,12 @@ import { familySpecimens, parseExamples, specimenLegend, specimenThemes, specime
 import { viewerMessage } from "./viewer-message";
 import { ViewerAccess } from "./viewer-access";
 import { PRESENCE_GRACE_MS, PRESENCE_SILENT_MS } from "../shared/presence";
+import { flowFrames, staleFrames, type Flow } from "../shared/flow";
+import { STATE_SCHEMA, linkState, stateLinks } from "./frame-states";
+import { VersionHistory, VERSION_SCHEMA } from "./versions";
 import { Comments, COMMENT_SCHEMA } from "./comments";
 import { DELETE_COMMENT_DENIED, mayDeleteMessage, mayDeleteThread } from "../shared/comments";
-import { approvable, type Approval } from "../shared/approvals";
+import { approvable, approvalState, type Approval } from "../shared/approvals";
 import { idleMs, presenceMessage } from "./presence";
 import { backfilling, THUMBNAIL_POLICY } from "./thumbnail-policy";
 import { themeLabel } from "../shared/themes";
@@ -30,6 +38,8 @@ import {
   type Op, type Page, type Peer, type Presence, type ServerMsg, type CommentAnchor, type CommentDetail, type CommentThread,
 } from "../shared/types";
 
+type DefinitionRow = Pick<CanvasNode, "id" | "rev" | "kind" | "pageId" | "name"> & { source: string };
+
 /** `shareToken` marks a view-only link viewer: anonymous, invisible to others, and unable to edit. */
 type Attachment = {
   cid: string; fileId: string; origin: string; actor: Actor; presence: Presence;
@@ -38,6 +48,7 @@ type Attachment = {
   shareToken?: string;
 };
 const VIEWER: Actor = { id: "link-viewer", name: "Viewer", avatar: null };
+type RestoreVersion = { restoreId: string };
 type NodeRow = Omit<CanvasNode, "thumbnails" | "specimen" | "examples"> & { thumbnails: string; specimen: string | null; examples: string | null };
 type BrowserTab = Awaited<ReturnType<Awaited<ReturnType<typeof puppeteer.launch>>["newPage"]>>;
 /** What one automatic turn did; see FileRoom.renderThumbnails. */
@@ -364,6 +375,8 @@ const MIGRATIONS = [
     if (!columns.has("changed_at")) sql.exec(`ALTER TABLE nodes ADD COLUMN changed_at INTEGER`);
     sql.exec(`CREATE TABLE IF NOT EXISTS approvals (node_id TEXT PRIMARY KEY, data TEXT NOT NULL)`);
   },
+  VERSION_SCHEMA,
+  STATE_SCHEMA,
 ];
 
 /** Files whose every preview the owner asked to redraw once on 4 Nov 2026: tupredices, fraxnet, fraxramp, sharpner. */
@@ -390,6 +403,7 @@ export const fileUrl = (key: string) => `/a/${key}`;
  */
 export class FileRoom extends DurableObject<Env> {
   private sql = this.ctx.storage.sql;
+  private versions = new VersionHistory(this.sql);
   private commentStore = new Comments(this.sql);
   private touchedAt = 0;
   private viewerAccess = new ViewerAccess();
@@ -540,6 +554,117 @@ export class FileRoom extends DurableObject<Env> {
 
   brand(): Brand { return JSON.parse(this.meta("brand") || JSON.stringify(emptyBrand())) as Brand; }
 
+  private contextRevision() { return Number(this.meta("contextRevision") ?? 0); }
+
+  private contextChanged() { this.setMeta("contextRevision", String(this.contextRevision() + 1)); }
+
+  private async memoryInputs(change?: MemoryChange) {
+    const revision = this.contextRevision();
+    const saved = storedMemory(this.meta("preferences"));
+    const incoming = change?.action === "save" && change.evidence?.kind === "screenshot";
+    const fileId = this.meta("fileId");
+    const screenshots = new Set<string>();
+
+    if (fileId && (incoming || saved.preferences.some((p) => p.evidence?.kind === "screenshot"))) {
+      const rows = await this.env.DB.prepare("SELECT id FROM ui_references WHERE file_id = ? AND image IS NOT NULL")
+        .bind(fileId).all<{ id: string }>();
+
+      for (const row of rows.results) screenshots.add(row.id);
+    }
+
+    const library = await this.libraryInfo();
+
+    const file = this.memoryFile(library, screenshots);
+
+    return { file, library, memory: readMemory(revision, saved, file) };
+  }
+
+  private approval(id: string): Approval | undefined {
+    const row = this.sql.exec<{ data: string }>("SELECT data FROM approvals WHERE node_id = ?", id).toArray()[0];
+
+    return row && JSON.parse(row.data);
+  }
+
+  private memoryFile(library: LibraryInfo | null, screenshots: Set<string>) {
+    const definitions = this.definitionRows();
+    const design = mergeDesignSystems(library?.design, this.localDefinitions(definitions));
+
+    return {
+      design, definitions, pages: this.pages(), frame: (id: string) => this.nodes([id])[0], references: ruleReferences(design),
+      screenshots, designRevision: Number(this.meta("designRev") ?? 0),
+      approved: (node: CanvasNode) => approvalState(node, this.approval(node.id)) === "approved",
+    };
+  }
+
+  referenceRemoved() { this.contextChanged(); }
+
+  async memory(): Promise<MemorySnapshot> {
+    const { memory } = await this.memoryInputs();
+
+    if (this.contextRevision() !== memory.revision) throw new Error("The file changed. Refresh Memory and try again.");
+
+    return memory;
+  }
+
+  async updateMemory(change: MemoryChange): Promise<MemorySnapshot | null> {
+    const { file, memory } = await this.memoryInputs(change);
+
+    return this.ctx.storage.transactionSync(() => {
+      if (this.contextRevision() !== memory.revision) return null;
+
+      const next = changeMemory(memory, change, file);
+
+      if (!next) return null;
+
+      this.setMeta("preferences", JSON.stringify(next));
+      this.contextChanged();
+
+      return readMemory(this.contextRevision(), next, file);
+    });
+  }
+
+  async implementationNotes(info: NotesFile, request: NotesRequest) {
+    const { file, library, memory } = await this.memoryInputs();
+
+    if (this.contextRevision() !== memory.revision) return null;
+
+    const own = file.definitions.filter(d => d.kind === "component");
+
+    return implementationNotes({
+      file: info, pages: file.pages, memory, design: file.design, designRevision: file.designRevision,
+      components: [...(library?.catalog?.primitives ?? []), ...own], flow: this.flow(),
+      node: id => this.node(id), metadata: file.frame, approval: id => this.approval(id),
+      links: id => this.frameStates(id),
+    }, request);
+  }
+
+  async chatContext(input: ChatInput, includeRenderer = false) {
+    const { file, library, memory } = await this.memoryInputs();
+
+    if (this.contextRevision() !== memory.revision) throw new Error("The file changed. Refresh Memory and try again.");
+
+    const approvals = this.approvals();
+    const context = chatContext({
+      pages: file.pages, nodes: this.nodes(), node: (id) => this.node(id), approvals,
+      design: file.design, library, brand: this.brand(), memory,
+    }, input);
+
+    // Only the local renderer needs definitions outside the prompt, from the same revision.
+    const components = file.design.components;
+    const renderComponents = includeRenderer && components.length <= 2000 &&
+      components.reduce((total, c) => total + c.tag.length + c.html.length, 0) <= 2_000_000
+      ? components : null;
+
+    const suggestions = input.review ? designSuggestions({
+      ...file, library, approvals, targets: input.targets,
+      excerpt: (id) => this.sql.exec<{ source: string }>("SELECT substr(source,1,8192) AS source FROM nodes WHERE id = ?", id).toArray()[0]!.source,
+    }) : undefined;
+
+    return { context, memory, references: file.references, renderComponents, suggestions,
+      description: file.pages.find((page) => page.id === input.pageId)?.description,
+      designRev: this.meta("designRev") ?? "0" };
+  }
+
   /** Only this file's catalog is exported: libraries never re-export another library. */
   catalog() {
     const pageId = this.pages().find((p) => p.kind === "design-system")?.id ?? null;
@@ -599,6 +724,10 @@ export class FileRoom extends DurableObject<Env> {
 
   comments(): CommentThread[] { return this.commentStore.list(); }
   comment(id: string): CommentDetail { return this.commentStore.get(id); }
+
+  takeChatBinding(id: string, revision: number, provider: Provider) {
+    return this.commentStore.takeBinding(id, revision, provider);
+  }
 
   createComment(fileId: string, anchor: CommentAnchor, body: string, by: Actor, mentions: Actor[] = []): CommentDetail {
     let thread!: CommentDetail;
@@ -672,6 +801,8 @@ export class FileRoom extends DurableObject<Env> {
       this.sql.exec(`INSERT OR REPLACE INTO approvals (node_id, data) VALUES (?, ?)`, id, JSON.stringify(approval));
       return approval;
     }));
+
+    this.contextChanged();
     const approvals = result.filter((a): a is Approval => a !== null);
     this.broadcast({ type: "approvals", approvals, ...(approved ? {} : { deleted: ids }) });
     this.touch(fileId);
@@ -692,9 +823,16 @@ export class FileRoom extends DurableObject<Env> {
 
   /** This file's own token sheets and components (what it offers when used as a library). */
   ownDesignSystem(): DesignSystem {
-    const rows = this.sql.exec<{ kind: NodeKind; name: string; source: string }>(
-      `SELECT kind, name, source FROM nodes WHERE kind IN ('tokens', 'component') ORDER BY rowid`,
+    return this.localDefinitions(this.definitionRows());
+  }
+
+  private definitionRows() {
+    return this.sql.exec<DefinitionRow>(
+      `SELECT id, rev, kind, page_id AS pageId, name, source FROM nodes WHERE kind IN ('tokens', 'component') ORDER BY rowid`,
     ).toArray();
+  }
+
+  private localDefinitions(rows: DefinitionRow[]): DesignSystem {
     return {
       tokens: rows.filter((r) => r.kind === "tokens").map((r) => r.source).join("\n"),
       components: rows.filter((r) => r.kind === "component").map((r) => ({ tag: componentTag(r.name), html: r.source })),
@@ -734,20 +872,53 @@ export class FileRoom extends DurableObject<Env> {
   }
 
   /** What this file's frames render with: its library's design system overridden by its own. */
-  async designSystem(): Promise<DesignSystem & { library: { fileId: string; name: string } | null}> {
+  async designSystem(): Promise<DesignSystem & { designRev: string; library: { fileId: string; name: string } | null}> {
     const lib = await this.libraryInfo();
-    return { ...mergeDesignSystems(lib?.design, this.ownDesignSystem()), library: lib && { fileId: lib.fileId, name: lib.name } };
+    return { ...mergeDesignSystems(lib?.design, this.ownDesignSystem()), designRev: this.meta("designRev") ?? "0", library: lib && { fileId: lib.fileId, name: lib.name } };
   }
 
   private async libraryInfo(): Promise<LibraryInfo | null> {
     if (this.library !== undefined) return this.library;
+
+    const version = this.meta("designRev");
     const libraryId = this.meta("libraryId");
     if (!libraryId) return (this.library = null);
     const row = await this.env.DB.prepare(`SELECT name FROM files WHERE id = ?`).bind(libraryId).first<{ name: string }>();
+
+    if (version !== this.meta("designRev")) return this.libraryInfo();
     if (!row) return (this.library = null);
     const stub = room(this.env, libraryId);
     const [design, catalog] = await Promise.all([stub.ownDesignSystem(), stub.catalog()]);
+
+    if (version !== this.meta("designRev")) return this.libraryInfo();
     return (this.library = { fileId: libraryId, name: row.name, design, catalog });
+  }
+
+  flow(): Flow | null {
+    return JSON.parse(this.meta("prototypeFlow") ?? "null");
+  }
+
+  saveFlow(fileId: string, flow: Flow): Flow | null {
+    const saved = this.ctx.storage.transactionSync(() => {
+      if ((this.flow()?.revision ?? 0) !== flow.revision) return null;
+      const ids = new Set(flowFrames(flow).map((frame) => frame.id));
+      const nodes = new Map(this.nodes([...ids]).map((node) => [node.id, node]));
+      if (staleFrames(flow, nodes).length) return null;
+      const next = { ...flow, revision: flow.revision + 1 };
+      this.setMeta("prototypeFlow", JSON.stringify(next));
+      return next;
+    });
+    if (saved) this.touch(fileId);
+    return saved;
+  }
+  frameStates(id: string) { return stateLinks(this.sql, id); }
+
+  listVersions() { return this.versions.list(); }
+
+  comparison(id: string) {
+    const saved = this.versions.get(id);
+
+    return saved && { before: saved.before, after: saved.after };
   }
 
   // ---- writes ------------------------------------------------------------
@@ -762,7 +933,9 @@ export class FileRoom extends DurableObject<Env> {
   }
 
   /** Applies ops atomically (all or nothing), then broadcasts the resulting state. */
-  async apply(fileId: string, origin: string, ops: Op[], by: Actor, reply?: AgentReply): Promise<void> {
+  async apply(fileId: string, origin: string, ops: Op[], by: Actor, turn?: AgentReply | RestoreVersion): Promise<void> {
+    const reply = turn && "threadId" in turn ? turn : undefined;
+
     // Dependency traversal below needs inherited components too, including after hibernation.
     await this.libraryInfo();
     this.setMeta("fileId", fileId);
@@ -779,7 +952,17 @@ export class FileRoom extends DurableObject<Env> {
     const catalogChanged = ops.some((op) => op.t === "brand.set" || op.t === "page.put" || op.t === "page.del" || op.t === "node.del" || op.t === "node.put" && op.node.pageId !== undefined);
 
     let answered: CommentDetail | undefined;
+
     this.edit(() => {
+      const input = {
+        room: this,
+        design: () => mergeDesignSystems(this.library?.design, this.ownDesignSystem()),
+        designRev: () => this.meta("designRev"),
+      };
+      const restore = turn && "restoreId" in turn ? this.versions.restore(input, turn.restoreId) : undefined;
+
+      if (restore) ops = restore.ops;
+
       if (reply) {
         const current = new Map(this.nodes(reply.targets.map(t => t.id)).map(n => [n.id, n]));
         for (const { id, rev } of reply.targets) {
@@ -789,8 +972,16 @@ export class FileRoom extends DurableObject<Env> {
           }
         }
         answered = this.commentStore.reply(reply.threadId, reply.summary, by, [], reply);
+
+        if (reply.contextRevision !== this.contextRevision()) throw new Error("The file or its memory changed. Retry with the latest context.");
         if (!ops.length) return;
+
+        if (reply.stateTurn) linkState(this.sql, reply.stateTurn, ops, current.get(reply.targets[0]?.id), input.designRev() ?? "0");
       }
+
+      const save = reply && this.versions.capture(input, ops, by.name);
+
+      this.contextChanged();
       for (const op of ops) {
         switch (op.t) {
           case "page.put": {
@@ -861,6 +1052,10 @@ export class FileRoom extends DurableObject<Env> {
         const node = this.nodes([coverNodeId])[0];
         if (!node || (node.kind !== "frame" && node.kind !== "image")) this.setMeta("coverNodeId", "");
       }
+
+      restore?.check(touched.nodes);
+      save?.(touched.nodes);
+
       if (before) commentChanges = this.commentStore.reconcile(new Map(this.nodes().map((n) => [n.id, n])), new Set(this.pages().map((p) => p.id)), before);
     });
 
@@ -1045,6 +1240,9 @@ export class FileRoom extends DurableObject<Env> {
     this.tagsByNode.delete(id);
     this.sql.exec(`DELETE FROM nodes WHERE id = ?`, id);
     this.sql.exec(`DELETE FROM approvals WHERE node_id = ?`, id);
+
+    if (n.kind === "frame") this.sql.exec(`DELETE FROM frame_states WHERE frameId = ? OR originalId = ?`, id, id);
+
     this.describe(id, "");
     deleted.add(id);
     if (isRendered(n.kind)) {
@@ -1096,8 +1294,11 @@ export class FileRoom extends DurableObject<Env> {
 
   private async refreshLibrary(tokens: boolean, tags: string[]) {
     this.setMeta("designRev", String(Number(this.meta("designRev") ?? 0) + 1));
+    this.contextChanged();
     this.library = undefined;
     const library = await this.libraryInfo();
+
+    this.contextChanged();
     this.broadcast({ type: "library", library });
     const bumped = this.invalidate(tokens, new Set(tags));
     for (const id of this.refreshSpecimens()) bumped.add(id);

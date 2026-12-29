@@ -62,6 +62,7 @@ type Props = {
   hideComponents?: boolean;
   /** The design this viewer is playing, owned by the editor so page and selection changes can end it. */
   interactionId?: string | null;
+  inspectingId?: string;
   onInteract?: (id: string | null) => void;
   commentMode?: boolean;
   /** Members switch between selecting and placing comments from the zoom notch's tools. Absent for link viewers. */
@@ -75,7 +76,7 @@ type Props = {
   draftComment?: CommentAnchor | null;
 };
 
-export const Canvas = memo(function Canvas({ room, fileId, pageId, selection, selectionFocus, onSelect, onMarqueeSelection, readOnly = false, hideComponents = false, interactionId, onInteract, commentMode = false, onChat, chatOpen, onCommentMode, activeCommentId, commentFocus, onPlaceComment, onOpenComment, draftComment }: Props) {
+export const Canvas = memo(function Canvas({ room, fileId, pageId, selection, selectionFocus, onSelect, onMarqueeSelection, readOnly = false, hideComponents = false, inspectingId, interactionId, onInteract, commentMode = false, onChat, chatOpen, onCommentMode, activeCommentId, commentFocus, onPlaceComment, onOpenComment, draftComment }: Props) {
   const editorVersion = useSyncExternalStore(room.subscribe, room.getEditorVersion);
   // Phones keep the zoom level and Fit in the bottom-right notch; the tools and steps need more room.
   const narrow = useMediaQuery("(max-width: 700px)");
@@ -435,6 +436,7 @@ export const Canvas = memo(function Canvas({ room, fileId, pageId, selection, se
   useEffect(() => {
     const typing = (e: KeyboardEvent) => (e.target as HTMLElement).closest?.("input, textarea, [contenteditable=true]");
     const down = (e: KeyboardEvent) => {
+      if (inspectingId) return;
       // Input inside the played design never reaches here; Escape inside it is handled by its bridge.
       if (playingId) {
         const busy = typing(e) || (e.target as HTMLElement).closest?.("[role=dialog],[role=menu],[role=listbox]");
@@ -466,7 +468,7 @@ export const Canvas = memo(function Canvas({ room, fileId, pageId, selection, se
       } else if (mod && e.key === "a") {
         e.preventDefault();
         onSelect(nodes.map((f) => f.id));
-      } else if (e.key === "Escape") {
+      } else if (e.key === "Escape" && !e.defaultPrevented && !(e.target as HTMLElement).closest?.("[role=dialog]")) {
         onSelect([]);
       }
     };
@@ -477,7 +479,7 @@ export const Canvas = memo(function Canvas({ room, fileId, pageId, selection, se
       removeEventListener("keydown", down);
       removeEventListener("keyup", up);
     };
-  }, [playingId, stopInteraction, size, fitTo, rects, zoomAt, readOnly, onSelect, nodes]);
+  }, [inspectingId, playingId, stopInteraction, size, fitTo, rects, zoomAt, readOnly, onSelect, nodes]);
 
   // ---- pointer: pan, select, marquee ------------------------------------------
   // Members only view the canvas: dragging a design pans, it never moves it. Agents rearrange designs.
