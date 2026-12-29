@@ -2,8 +2,7 @@ import { Hono } from "hono";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { authenticate, authErrorStatus, requireScope, type AppEnv, type Identity } from "./auth";
-import { oauthChallenge } from "./oauth";
+import { MEMBER as user } from "./member";
 import { createFile, fileFor, filesFor, MAX_UPLOAD, putFile, room, setLibrary, workspaceFor, workspacesFor } from "./data";
 import { layoutHeight, layoutRects, type Rect } from "../shared/layout";
 import { approvable, approvalState, type Approval } from "../shared/approvals";
@@ -32,27 +31,18 @@ const componentExamples = z.array(z.object({
 
 const INSTRUCTIONS = `Use Sharpner for shared UI design and canvas feedback. Call read_skill() before edits. Use get_app_state to find the member's file and selection. Preserve other agents' work.`;
 
-export const mcp = new Hono<AppEnv>();
+export const mcp = new Hono<{ Bindings: Env }>();
 
-mcp.all("/", async (c) => {
-  let identity: Identity | null;
-  try {
-    identity = await authenticate(c.env, c.req.raw, "machine");
-    if (identity) requireScope(identity, "sharpner:read");
-  } catch (error) {
-    const status = authErrorStatus(error) ?? 503;
-    if (status === 401) return oauthChallenge(c.req.raw, "Invalid or expired credentials. Reconnect through Clerk.");
-    return c.json({ error: error instanceof Error ? error.message : "Authentication unavailable" }, status);
-  }
-  if (!identity) return oauthChallenge(c.req.raw);
-  const server = buildServer(c.env, identity, new URL(c.req.url).origin);
+mcp.post("/", async (c) => {
+  const server = buildServer(c.env, new URL(c.req.url).origin);
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   return transport.handleRequest(c.req.raw);
 });
+// The server is stateless and never speaks first, so there is no stream to open or session to end.
+mcp.all("/", (c) => c.body(null, 405, { allow: "POST" }));
 
-function buildServer(env: Env, identity: Identity, origin: string) {
-  const { user } = identity;
+function buildServer(env: Env, origin: string) {
   const server = new McpServer({ name: "sharpner", version: "0.2.0" }, { instructions: INSTRUCTIONS });
   const actor: Actor = { id: user.id, name: `${user.name}'s agent`, avatar: user.avatar_url, agent: true };
 
@@ -60,10 +50,7 @@ function buildServer(env: Env, identity: Identity, origin: string) {
     const file = await fileFor(env, user.id, fileId);
     if (!file) throw new Error(`File ${fileId} not found or you are not a member of its workspace`);
     const stub = room(env, file.id);
-    return { file, stub, apply: (ops: Op[]) => {
-      requireScope(identity, "sharpner:write");
-      return stub.apply(file.id, origin, ops, actor);
-    } };
+    return { file, stub, apply: (ops: Op[]) => stub.apply(file.id, origin, ops, actor) };
   };
   const abs = (url: string | null) => (url?.startsWith("/") ? origin + url : url);
   const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 1) }] });
@@ -151,7 +138,7 @@ function buildServer(env: Env, identity: Identity, origin: string) {
   const mentions = commentMentions.describe("Workspace member ids to notify. Write each as @Name in body.");
   /** Tagged members hear about an agent's comment before the tool returns. */
   const notify = (file: { id: string; name: string; workspace_id: string }, thread: CommentDetail, recipients: Awaited<ReturnType<typeof resolveMentions>>, stub: ReturnType<typeof room>) =>
-    deliverMentions(env, { workspaceId: file.workspace_id, file, origin,
+    deliverMentions(env, { workspaceId: file.workspace_id, file,
       thread: { id: thread.id, number: thread.number, pageId: thread.anchor.pageId }, message: thread.messages.at(-1)! },
     recipients, () => stub.commentLocation(thread.anchor));
 
@@ -159,7 +146,6 @@ function buildServer(env: Env, identity: Identity, origin: string) {
     description: "Pin a comment to a node or page. With nodeId, x/y are offsets from its computed top-left. Otherwise, use page coordinates.",
     inputSchema: { fileId: z.string(), anchor: commentAnchor, body: commentBody, mentions },
   }, async ({ fileId, anchor, body, mentions }) => {
-    requireScope(identity, "sharpner:write");
     const { file, stub } = await access(fileId);
     const recipients = await resolveMentions(env, file.workspace_id, mentions);
     const thread = await stub.createComment(fileId, anchor, body, actor, mentionActors(recipients));
@@ -171,7 +157,6 @@ function buildServer(env: Env, identity: Identity, origin: string) {
     description: "Reply to a comment thread as the member's agent.",
     inputSchema: { fileId: z.string(), threadId: z.string(), body: commentBody, mentions },
   }, async ({ fileId, threadId, body, mentions }) => {
-    requireScope(identity, "sharpner:write");
     const { file, stub } = await access(fileId);
     const recipients = await resolveMentions(env, file.workspace_id, mentions);
     const thread = await stub.replyComment(fileId, threadId, body, actor, mentionActors(recipients));
@@ -183,7 +168,6 @@ function buildServer(env: Env, identity: Identity, origin: string) {
     description: "Resolve a comment after you verify the fix. Use resolved:false to reopen it. This preserves the thread and changes no designs.",
     inputSchema: { fileId: z.string(), threadId: z.string(), resolved: z.boolean() },
   }, async ({ fileId, threadId, resolved }) => {
-    requireScope(identity, "sharpner:write");
     const { stub } = await access(fileId);
     return json(await stub.resolveComment(fileId, threadId, resolved, actor));
   });
@@ -224,7 +208,6 @@ function buildServer(env: Env, identity: Identity, origin: string) {
     description: "Create a workspace file. Optionally use another file in that workspace as its library.",
     inputSchema: { workspaceId: z.string(), name: z.string(), libraryFileId: z.string().optional() },
   }, async ({ workspaceId, name, libraryFileId }) => {
-    requireScope(identity, "sharpner:write");
     if (!(await workspaceFor(env, user.id, workspaceId))) throw new Error(`Workspace ${workspaceId} not found`);
     const file = await createFile(env, user.id, workspaceId, name, libraryFileId ?? null);
     return json({ fileId: file.id, pages: await room(env, file.id).pages() });
@@ -234,7 +217,6 @@ function buildServer(env: Env, identity: Identity, origin: string) {
     description: "Use a file in the same workspace as a library, or null to remove it. Its tokens and components become available.",
     inputSchema: { fileId: z.string(), libraryFileId: z.string().nullable() },
   }, async ({ fileId, libraryFileId }) => {
-    requireScope(identity, "sharpner:write");
     const { file } = await access(fileId);
     await setLibrary(env, file, libraryFileId);
     return json({ ok: true });
@@ -537,7 +519,6 @@ function buildServer(env: Env, identity: Identity, origin: string) {
     for (const approved of [true, false]) {
       const ids = updates.filter((u) => u.approved === approved).map((u) => u.nodeId);
       if (!ids.length) continue;
-      requireScope(identity, "sharpner:write");
       approvals.push(...await stub.approve(fileId, ids, approved, actor));
     }
     return json({ ok: true, updated: updates.length, ...(approvals.length ? { approvals: approvals.map(approvalJson) } : {}) });
@@ -576,7 +557,7 @@ function buildServer(env: Env, identity: Identity, origin: string) {
   });
 
   server.registerTool("upload_image", {
-    description: "Store an image from a public URL or base64 data. Return a permanent URL for HTML or imageUrl.",
+    description: "Store an image from a public URL or base64 data. Return a permanent path for HTML or imageUrl.",
     inputSchema: {
       fileId: z.string(),
       url: z.string().url().optional(),
@@ -584,7 +565,6 @@ function buildServer(env: Env, identity: Identity, origin: string) {
       mimeType: z.string().optional().describe("Required with base64, e.g. image/png"),
     },
   }, async ({ fileId, url, base64, mimeType }) => {
-    requireScope(identity, "sharpner:write");
     const { file } = await access(fileId);
     let bytes: Uint8Array;
     let type = mimeType ?? "";
@@ -598,7 +578,8 @@ function buildServer(env: Env, identity: Identity, origin: string) {
     } else throw new Error("Pass url or base64");
     if (!type.startsWith("image/")) throw new Error(`Not an image (${type || "unknown type"})`);
     if (bytes.byteLength > MAX_UPLOAD) throw new Error("Images must be under 25 MB");
-    return json({ url: abs(await putFile(env, file.id, bytes, type)) });
+    // A path, not an address: the design keeps its images when the app is opened under another name.
+    return json({ url: await putFile(env, file.id, bytes, type) });
   });
 
   const browserBinding = env.BROWSER;

@@ -8,8 +8,8 @@ It is one Cloudflare Worker (Hono) and a React 19 single-page app. Use the terms
 
 ## Where things live
 
-- `worker/index.ts`: HTTP routes. `worker/auth.ts`, `worker/accounts.ts`: Clerk sessions,
-  OAuth and API keys, and the workspace membership projection in D1.
+- `worker/index.ts`: HTTP routes. `worker/guard.ts`: which hosts and origins may reach
+  them. `worker/member.ts`: the one built-in member and workspace; there is no sign-in.
 - `worker/room.ts`: the FileRoom Durable Object, one per file. It owns pages, nodes,
   comments, sockets and previews in its SQLite storage.
 - `worker/mcp.ts`: MCP tools. `worker/skills/sharpner/`: the skill text agents read
@@ -30,8 +30,8 @@ pnpm install --frozen-lockfile
 ```
 
 Never copy `wrangler.jsonc` from another checkout. A deployer's copy holds production
-routes, the production D1 ID and `APP_ORIGIN`. `.dev.vars` holds Clerk keys and is needed
-only to run the app.
+routes and the production D1 ID. `.wrangler/state` holds the only copy of the designs:
+never delete it.
 
 ## Commands
 
@@ -46,8 +46,8 @@ CI runs `test`, `typecheck` and `build`. There is no linter or formatter; match 
 surrounding code. Do not run the full suite while a browser-driving job runs.
 
 To see a change in the real app, use the `verify-sharpner` skill. It launches an isolated
-instance with no production origin or remote bindings, signs in a verification member,
-and connects an agent over MCP. `pnpm dev` reads your local `wrangler.jsonc` as it is.
+instance with no remote bindings, in a browser and over MCP. `pnpm dev` reads your local
+`wrangler.jsonc` as it is.
 
 ## Production needs an explicit request
 
@@ -64,7 +64,7 @@ Follow the `prove-it` skill before you report work as done. In short:
 | Change | Proof |
 | --- | --- |
 | `shared/` logic | A test at the module interface in the sibling `*.test.ts`. |
-| Worker routes, auth, sharing | An `app.request` test, including the rejected case. |
+| Worker routes, guard, sharing | An `app.request` test, including the rejected case. |
 | MCP tools or text | A `worker/mcp-*.test.ts` test, then a local call through `verify-sharpner`. |
 | FileRoom protocol | A `worker/room-*.test.ts` test, then two live sessions through `verify-sharpner`. |
 | Canvas or editor UI | Drive it with `verify-sharpner` at desktop and narrow widths. |
@@ -80,8 +80,8 @@ Report what you did not verify. A passing unit test does not prove a UI change.
   so existing previews render again. Guard a one-time migration with a `meta` key.
 - Keep revision checks, source-cache budgets, request backpressure and the
   first-camera-fit guard when you change the realtime client or the renderer.
-- Scope every operation to a current workspace member. Browser sessions and agent
-  credentials keep separate entry points. Mutating MCP tools go through `access().apply`.
+- `worker/guard.ts` runs before every Worker route. It is the only protection, so never
+  loosen it. Mutating MCP tools go through `access().apply`.
 - Members only view the canvas: browser sockets never apply canvas edits, and the editor offers no
   drag, delete, upload, page, cover or library controls. Only agents change a canvas, through MCP.
 - Screens render their authored HTML; Sharpner never applies a theme to a screen.
@@ -112,7 +112,7 @@ Report what you did not verify. A passing unit test does not prove a UI change.
 Project skills live in `.agents/skills/`. Claude Code loads them through the symlinks in
 `.claude/skills/`.
 
-- `verify-sharpner`: launch, sign in, drive the app and MCP, capture evidence, clean up.
+- `verify-sharpner`: launch, drive the app and MCP, capture evidence, clean up.
 - `maintain-verify-sharpner`: keep the verification skill and its feature map current.
 - `prove-it`: the evidence each change type needs.
 - `vet-measurement`: checks for a performance or cost number.

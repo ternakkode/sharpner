@@ -1,13 +1,12 @@
-import { CreateOrganization, OrganizationSwitcher, UserButton, useClerk } from "@clerk/react";
 import { NotificationBell } from "./Notifications";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentConnectionConfig, Me } from "./App";
-import { api, timeAgo, type FileSummary, type Workspace } from "./api";
+import type { Me } from "./App";
+import { api, timeAgo, type FileSummary } from "./api";
 import { Link, navigate } from "./router";
 import { askConfirm, askText } from "./dialog";
 import { toast } from "./toast";
 import { fileMatches } from "./search";
-import { IconAlertCircle, IconDots, IconFile, IconFolder, IconLayout2, IconLibrary, IconPencil, IconPlus, IconSearch, IconTerminal2, IconTrash } from "@tabler/icons-react";
+import { IconAlertCircle, IconDots, IconFile, IconLayout2, IconLibrary, IconPencil, IconPlus, IconSearch, IconTerminal2, IconTrash } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -15,15 +14,11 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 
-type WorkspaceDetail = { workspace: Workspace; files: FileSummary[] };
-
-export function Home({ me, agentConfig }: { me: Me; agentConfig: AgentConnectionConfig }) {
-  const clerk = useClerk();
-  const current = me.workspaces.find((w) => w.id === me.activeWorkspaceId);
-  const [detail, setDetail] = useState<WorkspaceDetail | null>(() => current ? { workspace: current, files: me.files } : null);
+export function Home({ me }: { me: Me }) {
+  const current = me.workspace;
+  const [files, setFiles] = useState(me.files);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [view, setView] = useState<"all" | "libraries">("all");
@@ -36,19 +31,14 @@ export function Home({ me, agentConfig }: { me: Me; agentConfig: AgentConnection
   const sequence = useRef(0);
 
   const load = useCallback(async () => {
-    if (!current) return;
     const seq = ++sequence.current;
-    const data = await api<WorkspaceDetail>(`/workspaces/${current.id}`);
-    if (alive.current && seq === sequence.current) setDetail(data);
-  }, [current?.id]);
+    const data = await api<{ files: FileSummary[] }>(`/workspaces/${current.id}`);
+    if (alive.current && seq === sequence.current) setFiles(data.files);
+  }, [current.id]);
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; sequence.current++; };
   }, []);
-  useEffect(() => {
-    if (me.activeWorkspaceId || !me.workspaces.length) return;
-    void clerk.setActive({ organization: me.workspaces[0]!.clerkOrganizationId }).catch((e: Error) => setError(e.message));
-  }, [clerk, me.activeWorkspaceId, me.workspaces]);
 
   const openAgent = async (trigger: HTMLButtonElement) => {
     if (openingAgent.current) return;
@@ -72,7 +62,6 @@ export function Home({ me, agentConfig }: { me: Me; agentConfig: AgentConnection
   };
 
   const newFile = async () => {
-    if (!current) return;
     const name = await askText({ title: "New file", label: "File name", initial: "Untitled", confirm: "Create file" });
     if (name === null) return;
     setCreating(true); setError(null);
@@ -82,7 +71,6 @@ export function Home({ me, agentConfig }: { me: Me; agentConfig: AgentConnection
     } catch (e) { setError((e as Error).message); }
     finally { setCreating(false); }
   };
-  const files = detail?.files ?? [];
   const libraries = files.filter((f) => f.used_by > 0);
   const names = new Map(files.map((f) => [f.id, f.name]));
   const visible = files.filter((f) => (view === "all" || f.used_by > 0) && fileMatches(f, query, names));
@@ -94,14 +82,14 @@ export function Home({ me, agentConfig }: { me: Me; agentConfig: AgentConnection
     catch (e) { setError((e as Error).message); }
   };
 
-  // Only workspace owners (Clerk org admins) may delete; the API enforces it too.
-  const canDelete = (detail?.workspace ?? current)?.role === "owner";
+  // Only workspace owners may delete; the API enforces it too.
+  const canDelete = current.role === "owner";
   const deleteFile = async (file: FileSummary) => {
     const ok = await askConfirm({
       title: `Delete “${file.name}”?`, confirm: "Delete file", danger: true,
       message: file.used_by > 0
-        ? `${file.used_by === 1 ? "One file uses" : `${file.used_by} files use`} its design system. Its pages and designs are removed for everyone in ${current?.name ?? "this workspace"}. This can’t be undone.`
-        : `Its pages and designs are removed for everyone in ${current?.name ?? "this workspace"}. This can’t be undone.`,
+        ? `${file.used_by === 1 ? "One file uses" : `${file.used_by} files use`} its design system. Its pages and designs are removed for everyone in ${current.name}. This can’t be undone.`
+        : `Its pages and designs are removed for everyone in ${current.name}. This can’t be undone.`,
     });
     if (!ok) return;
     try { await api(`/files/${file.id}`, { method: "DELETE" }); toast(`Deleted ${file.name}`, { tone: "success" }); await load(); }
@@ -113,38 +101,21 @@ export function Home({ me, agentConfig }: { me: Me; agentConfig: AgentConnection
       <header className="home-header">
         <Link href="/" className="home-mark mark-tile" aria-label="Sharpner home"><img className="mark" src="/mark.svg" width={18} height={18} alt="" /></Link>
         <span className="home-header-divider" aria-hidden>/</span>
-        <OrganizationSwitcher hidePersonal organizationProfileMode="modal" createOrganizationMode="modal"
-          afterCreateOrganizationUrl="/" afterSelectOrganizationUrl="/"
-          appearance={{ elements: { rootBox: "workspace-switcher", organizationSwitcherTrigger: "workspace-trigger", organizationSwitcherTriggerIcon: "workspace-trigger-icon", organizationPreviewMainIdentifier: "workspace-name", organizationPreviewAvatarBox: "workspace-avatar key" } }} />
+        <span className="workspace-name">{current.name}</span>
         <div className="home-header-actions">
           <Button variant="secondary" className="connect-agent" onClick={(e) => void openAgent(e.currentTarget)} aria-disabled={agentLoading} aria-busy={agentLoading} aria-label="Connect an agent" title="Connect an agent">
             {agentLoading ? <Spinner aria-hidden /> : <IconTerminal2 aria-hidden />}<span className="connect-agent-label">Connect agent</span>
           </Button>
           <NotificationBell />
-          <UserButton />
         </div>
       </header>
       <main className="home-sheet sheet rim">
         <div className="home-main">
-        {!me.workspaces.length ? (
-          <section className="workspace-onboarding rise">
-            <Empty className="flex-none p-0">
-              <EmptyHeader>
-                <EmptyMedia variant="icon"><IconFolder aria-hidden /></EmptyMedia>
-                <EmptyTitle role="heading" aria-level={1} className="workspace-onboarding-title">Create a workspace</EmptyTitle>
-                <EmptyDescription>Keep your files, shared libraries, and members together.</EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-            <CreateOrganization routing="hash" afterCreateOrganizationUrl="/" appearance={{ elements: { rootBox: "onboarding-clerk", cardBox: "onboarding-card" } }} />
-          </section>
-        ) : !current ? (
-          error ? <Alert variant="destructive"><IconAlertCircle aria-hidden /><AlertDescription>{error}</AlertDescription></Alert> : <div className="flex items-center justify-center gap-2 py-20 text-muted-foreground" role="status"><Spinner aria-hidden />{me.activeWorkspaceId ? "Choose an available workspace from the menu above." : "Opening your workspace…"}</div>
-        ) : (
           <Tabs key={current.id} value={view} onValueChange={(value) => setView(value as typeof view)} className="dashboard fade-in">
             <div className="home-head">
               <div className="home-title">
                 <h1>Files</h1>
-                {detail && <span className="home-count" aria-label={`${files.length} files`}>{files.length}</span>}
+                <span className="home-count" aria-label={`${files.length} files`}>{files.length}</span>
               </div>
               <TabsList className="home-tabs" aria-label="File views">
                 <TabsTrigger value="all">All files <Badge variant="secondary">{files.length}</Badge></TabsTrigger>
@@ -161,13 +132,7 @@ export function Home({ me, agentConfig }: { me: Me; agentConfig: AgentConnection
             </div>
             <TabsContent value={view}>
             {error && <Alert variant="destructive" className="mb-6"><IconAlertCircle aria-hidden /><AlertDescription className="flex flex-wrap items-center gap-3"><span className="min-w-0 flex-1 break-words">{error}</span><Button variant="secondary" onClick={() => { setError(null); void load().catch((e: Error) => setError(e.message)); }}>Try again</Button></AlertDescription></Alert>}
-            {!detail && !error ? <div className="file-grid" role="status" aria-label="Loading files">{Array.from({ length: 3 }, (_, i) => (
-              <div key={i} className="file-card">
-                <Skeleton className="file-cover" />
-                <Skeleton className="mt-4 h-3.5 w-28 rounded-full" />
-                <Skeleton className="mt-2.5 h-3 w-48 max-w-full rounded-full" />
-              </div>
-            ))}</div> : detail && !visible.length ? (
+            {!visible.length ? (
               <Empty className="home-empty well rise">
                 <EmptyHeader>
                   <EmptyMedia variant="icon">{query ? <IconSearch aria-hidden /> : view === "libraries" ? <IconLibrary aria-hidden /> : <IconFile aria-hidden />}</EmptyMedia>
@@ -202,10 +167,9 @@ export function Home({ me, agentConfig }: { me: Me; agentConfig: AgentConnection
             )}
             </TabsContent>
           </Tabs>
-        )}
         </div>
       </main>
-      {AgentSettings && <AgentSettings config={agentConfig} open={agentOpen} onOpenChange={setAgentOpen} />}
+      {AgentSettings && <AgentSettings open={agentOpen} onOpenChange={setAgentOpen} />}
     </div>
   );
 }

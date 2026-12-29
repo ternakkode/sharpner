@@ -33,9 +33,6 @@ and 7, and say that it is one run. A choice between options is never a ballpark.
   Cold, prepared and warm are different results. Report them separately.
 - **Production cache headers.** `public/_headers` sets immutable caching for
   `/assets/*`. Local servers can differ. Check the response headers you measured.
-- **Auth.** Simulated auth and local responses omit real Clerk initialization and
-  socket readiness. Measure real sign-in and authenticated socket readiness
-  separately, as CONTRIBUTING.md requires for startup work.
 - **End state.** A startup measurement ends at a visible, fully revealed canvas
   preview or file grid. A metadata response or an error page is not an end state.
 - **Device.** This desktop is not a phone. A resized desktop window is not mobile

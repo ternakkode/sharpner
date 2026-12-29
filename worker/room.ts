@@ -1,8 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { BUILD } from "../shared/build";
 import puppeteer from "@cloudflare/puppeteer";
-import { clerkIssuer } from "./auth";
-import { fileFor, room } from "./data";
+import { room } from "./data";
 import { prepareRenderDesign } from "./render-fonts";
 import { bytesToBase64, capture, captureThumbnails, documentWeight, loadFrame, loadImagePreview, withTimeout } from "./render";
 import { renderHost } from "./render-host";
@@ -15,11 +14,11 @@ import { catalogSectionIds, childrenOf, familyRuns, layoutHeight, layoutRects } 
 import { familySpecimens, parseExamples, specimenLegend, specimenThemes, specimenWidth, type ComponentExample, type Specimen } from "../shared/catalog-specimens";
 import { viewerMessage } from "./viewer-message";
 import { ViewerAccess } from "./viewer-access";
+import { PRESENCE_SILENT_MS } from "../shared/presence";
 import { Comments, COMMENT_SCHEMA } from "./comments";
 import { DELETE_COMMENT_DENIED, mayDeleteMessage, mayDeleteThread } from "../shared/comments";
 import { approvable, type Approval } from "../shared/approvals";
 import { presenceMessage } from "./presence";
-import { isSessionPrincipal, type SessionPrincipal } from "../shared/session-principal";
 import { backfilling, THUMBNAIL_POLICY } from "./thumbnail-policy";
 import { themeLabel } from "../shared/themes";
 import { bakeTheme } from "../shared/bake-theme";
@@ -32,11 +31,9 @@ import {
 
 /** `shareToken` marks a view-only link viewer: anonymous, invisible to others, and unable to edit. */
 type Attachment = {
-  cid: string; fileId: string; origin: string; actor: Actor; presence: Presence; sessionExpiresAt: number;
-  /** Member leases are tied to the Clerk instance that authenticated the upgrade. Legacy leases have no issuer. */
-  sessionIssuer?: string;
-  sessionId?: string;
-  principal?: SessionPrincipal;
+  cid: string; fileId: string; origin: string; actor: Actor; presence: Presence;
+  /** When this browser last sent its presence, and when that presence last changed. */
+  seenAt: number; activeAt: number;
   shareToken?: string;
 };
 const VIEWER: Actor = { id: "link-viewer", name: "Viewer", avatar: null };
@@ -522,11 +519,22 @@ export class FileRoom extends DurableObject<Env> {
     return { nodeId, url };
   }
 
+  /** Browsers with the file open, the one used last first: they are all the same member, so agents follow the first. */
   peers(): Peer[] {
+    this.dropSilent();
     return this.ctx.getWebSockets().flatMap((ws) => {
       const att = ws.deserializeAttachment() as Attachment;
-      return this.currentSession(ws, att) && !att.shareToken ? [toPeer(att)] : [];
-    });
+      return ws.readyState === WebSocket.OPEN && !att.shareToken ? [att] : [];
+    }).sort((a, b) => b.activeAt - a.activeAt).map(toPeer);
+  }
+
+  private dropSilent() {
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as Attachment;
+      if (ws.readyState !== WebSocket.OPEN || att.shareToken || Date.now() - att.seenAt < PRESENCE_SILENT_MS) continue;
+      ws.close(4001, "Silent; reconnect");
+      this.broadcast({ type: "peer.leave", cid: att.cid }, ws);
+    }
   }
 
   /** Pages open in connected editors and view links. */
@@ -534,7 +542,7 @@ export class FileRoom extends DurableObject<Env> {
     const pages = new Set<string>();
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment | null;
-      if (ws.readyState !== 1 || !att || att.sessionExpiresAt <= Date.now()) continue;
+      if (ws.readyState !== 1 || !att) continue;
       const pageId = att.presence?.pageId;
       if (pageId) pages.add(pageId);
     }
@@ -1486,10 +1494,6 @@ export class FileRoom extends DurableObject<Env> {
 
   async fetch(req: Request): Promise<Response> {
     if (req.headers.get("Upgrade") !== "websocket") return new Response("Expected WebSocket", { status: 426 });
-    const sessionExpiresAt = Number(req.headers.get("x-session-expiry"));
-    if (!Number.isFinite(sessionExpiresAt) || sessionExpiresAt <= Date.now()) {
-      return new Response("A current Clerk session is required", { status: 401 });
-    }
     const shareToken = req.headers.get("x-share-token") ?? undefined;
     const fileId = req.headers.get("x-file")!;
     // An outer Worker lookup can race unsharing before its upgrade reaches this room.
@@ -1497,31 +1501,26 @@ export class FileRoom extends DurableObject<Env> {
       return new Response("This link is no longer shared", { status: 403 });
     }
     const { 0: client, 1: server } = new WebSocketPair();
-    const principal: unknown = JSON.parse(req.headers.get("x-session-principal") ?? "null");
     const att: Attachment = {
       cid: crypto.randomUUID(),
       fileId,
       origin: req.headers.get("x-origin")!,
       actor: shareToken ? VIEWER : JSON.parse(req.headers.get("x-actor")!) as Actor,
       presence: { pageId: null, selection: [], cursor: null },
-      sessionExpiresAt,
-      ...(!shareToken && req.headers.get("x-session-id") ? { sessionId: req.headers.get("x-session-id")! } : {}),
-      ...(!shareToken && isSessionPrincipal(principal) ? { principal } : {}),
-      // Stamp trusted Worker configuration, never a client-supplied issuer header.
-      ...(shareToken ? { shareToken } : { sessionIssuer: clerkIssuer(this.env.CLERK_PUBLISHABLE_KEY) }),
+      seenAt: Date.now(), activeAt: Date.now(),
+      ...(shareToken ? { shareToken } : {}),
     };
     this.setMeta("fileId", att.fileId);
     this.setMeta("origin", att.origin);
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment(att);
     await this.sendInit(server, att);
-    if (!shareToken && this.currentSession(server, att)) this.broadcast({ type: "peer", peer: toPeer(att) }, server);
+    if (!shareToken) this.broadcast({ type: "peer", peer: toPeer(att) }, server);
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
     const att = ws.deserializeAttachment() as Attachment;
-    if (!this.currentSession(ws, att)) return;
     let msg: ClientMsg;
     try {
       msg = JSON.parse(typeof raw === "string" ? raw : new TextDecoder().decode(raw));
@@ -1536,13 +1535,7 @@ export class FileRoom extends DurableObject<Env> {
         ws.close(4403, "Link sharing was turned off");
         return;
       }
-    } else if (msg.type !== "presence" && !(await fileFor(this.env, att.actor.id, att.fileId))) {
-      // Recheck data access after hibernation; cursor traffic stays cheap. Clerk webhook
-      // reconciliation also closes revoked viewers before further broadcasts reach them.
-      ws.close(4403, "Workspace access changed");
-      return;
     }
-    if (!this.currentSession(ws, att)) return;
     if ((msg as { type: string }).type === "ops") {
       // Members view the canvas; only agents change it, through MCP. A tab opened before that rule
       // may still send an edit: refuse it and resync so its optimistic change is undone.
@@ -1561,8 +1554,13 @@ export class FileRoom extends DurableObject<Env> {
       const parsed = presenceMessage.safeParse(msg.presence);
       if (!parsed.success) return;
       const pageChanged = att.presence.pageId !== parsed.data.pageId;
+      const changed = JSON.stringify(att.presence) !== JSON.stringify(parsed.data);
       att.presence = parsed.data;
+      att.seenAt = Date.now();
+      if (changed) att.activeAt = att.seenAt;
       ws.serializeAttachment(att);
+      // A repeat, about once a minute from each open tab: the moment to look for browsers that vanished.
+      if (!changed) return this.dropSilent();
       if (pageChanged) await this.scheduleThumbs(false);
       this.broadcast({ type: "peer", peer: toPeer(att) }, ws);
     }
@@ -1584,38 +1582,11 @@ export class FileRoom extends DurableObject<Env> {
   private viewerAllowed(fileId: string, token: string) {
     return this.viewerAccess.check(() => this.env.DB.prepare(
       `SELECT 1 FROM files f JOIN workspaces w ON w.id = f.workspace_id
-       WHERE f.id = ? AND f.share_token = ? AND w.clerk_organization_id IS NOT NULL`,
+       WHERE f.id = ? AND f.share_token = ?`,
     ).bind(fileId, token).first());
   }
 
-  /** Revocation reaches already-open viewers as well as their next HTTP request. */
-  revokeAccess(userId?: string, reconnect = false) {
-    if (!userId) this.viewerAccess.revoke();
-    for (const ws of this.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment() as Attachment;
-      if (!userId || att.actor.id === userId) {
-        ws.close(reconnect ? 4001 : 4403, reconnect ? "Session access changed" : "Workspace access changed");
-      }
-    }
-  }
-
-  /** Called only after the Worker verifies a fresh JWT and current file access. */
-  renewSession(fileId: string, cid: string, actorId: string, sessionId: string, expiresAt: number) {
-    if (!sessionId || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
-    const issuer = clerkIssuer(this.env.CLERK_PUBLISHABLE_KEY);
-    for (const ws of this.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment() as Attachment;
-      if (ws.readyState !== WebSocket.OPEN || att.shareToken || att.cid !== cid || att.fileId !== fileId ||
-        att.actor.id !== actorId || att.sessionId !== sessionId || att.sessionIssuer !== issuer) continue;
-      att.sessionExpiresAt = Math.max(att.sessionExpiresAt, expiresAt);
-      ws.serializeAttachment(att);
-      return { expiresAt: att.sessionExpiresAt };
-    }
-    return null;
-  }
-
   private async sendInit(ws: WebSocket, att: Attachment) {
-    if (!this.currentSession(ws, att)) return;
     const library = await this.libraryInfo();
     // Link viewers never learn who else is in the file.
     const peers = att.shareToken ? [] : this.peers().filter((p) => p.cid !== att.cid);
@@ -1623,9 +1594,7 @@ export class FileRoom extends DurableObject<Env> {
       coverNodeId: this.meta("coverNodeId") || null,
       brand: this.brand(),
       comments: att.shareToken ? [] : this.comments(),
-      approvals: att.shareToken ? [] : this.approvals(),
-      ...(!att.shareToken && att.principal ? { principal: att.principal } : {}),
-      ...(!att.shareToken && att.sessionId ? { sessionExpiresAt: att.sessionExpiresAt } : {}) });
+      approvals: att.shareToken ? [] : this.approvals() });
   }
 
   private broadcast(msg: ServerMsg, except?: WebSocket) {
@@ -1636,32 +1605,15 @@ export class FileRoom extends DurableObject<Env> {
       if (ws === except) continue;
       const viewing = (ws.deserializeAttachment() as Attachment | undefined)?.shareToken;
       if (viewing && !publicData) continue;
-      if (!this.currentSession(ws)) continue;
+      if (ws.readyState !== WebSocket.OPEN) continue;
       try {
         ws.send(viewing ? publicData! : data);
       } catch {}
     }
   }
 
-  /** Hibernation-safe: every read/write path checks the persisted lease and its Clerk instance. */
-  private currentSession(ws: WebSocket, att = ws.deserializeAttachment() as Attachment | undefined) {
-    if (ws.readyState !== WebSocket.OPEN) return false;
-    if (typeof att?.sessionExpiresAt !== "number" || !Number.isFinite(att.sessionExpiresAt) || att.sessionExpiresAt <= Date.now()) {
-      try { ws.close(4001, "Session expired; reconnect"); } catch {}
-      return false;
-    }
-    if (!att.shareToken) {
-      try {
-        if (att.sessionIssuer === clerkIssuer(this.env.CLERK_PUBLISHABLE_KEY)) return true;
-      } catch {}
-      try { ws.close(4001, "Sign-in configuration changed; reconnect"); } catch {}
-      return false;
-    }
-    return true;
-  }
-
   private send(ws: WebSocket, msg: ServerMsg) {
-    if (this.currentSession(ws)) ws.send(JSON.stringify(msg));
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   }
 
   // ---- misc --------------------------------------------------------------

@@ -12,7 +12,7 @@ import { cn } from "cn";
 export const threadPath = (n: Pick<MentionNotification, "fileId" | "pageId" | "threadId">) =>
   `/f/${encodeURIComponent(n.fileId)}?page=${encodeURIComponent(n.pageId)}&comment=${encodeURIComponent(n.threadId)}`;
 
-/** The bell: mentions of the signed-in member, newest first, each saying who tagged them, where and why. */
+/** The bell: mentions of the member, newest first, each saying who tagged them, where and why. */
 export function NotificationBell({ className, size = "icon", side = "bottom", onOpenChange }: {
   className?: string; size?: "icon" | "icon-lg" | "lg"; side?: "top" | "bottom"; onOpenChange?: (open: boolean) => void;
 }) {

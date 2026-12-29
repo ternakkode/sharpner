@@ -1,57 +1,35 @@
 # Contributing to Sharpner
 
 Small, readable changes are welcome. For a bug, include steps to reproduce it.
-For a larger feature, open an issue first so we can agree on the behavior and scope.
+This fork differs from [the original](https://github.com/Royal-lobster/sharpner) only in
+having no sign-in. Send a change that has nothing to do with that to the original, and
+keep changes here small so that its updates still merge.
 
 ## Prerequisites
 
 - Node.js 24 or newer and pnpm 11.17.0 (`packageManager` pins the version).
-- Your own Clerk application with Organizations enabled.
-- A Cloudflare account for deployment. Local D1, R2, and Durable Objects are emulated.
+- No Cloudflare account: local D1, R2, and Durable Objects are emulated.
 
 ## Run locally
 
 ```sh
-git clone https://github.com/Royal-lobster/sharpner.git
-cd sharpner
 pnpm install --frozen-lockfile
 cp wrangler.example.jsonc wrangler.jsonc
-cp .dev.vars.example .dev.vars
-```
-
-Fill in the Clerk publishable and secret keys in `.dev.vars`, then run:
-
-```sh
 pnpm db:migrate
 pnpm dev
 ```
 
+`pnpm dev` reloads changed code; `pnpm start` serves a build, as in the
+[README](README.md#run-it). Both listen on `127.0.0.1:5199` and use the same designs in
+`.wrangler/state`, so back them up before you work on migrations.
+
 Vite serves the app and Worker together. The example database ID works for local
 emulation; replace it with your own D1 database ID before deploying. The real
-`wrangler.jsonc` and `.dev.vars` are ignored, so account configuration stays local.
+`wrangler.jsonc` is ignored, so account configuration stays local.
 
 Browser Rendering downloads a headless browser on first use. To run without it,
 remove the `browser` binding from your local `wrangler.jsonc`; screenshots and
 thumbnail generation will be unavailable.
-
-### Configure Clerk
-
-Use a dedicated application in the [Clerk Dashboard](https://dashboard.clerk.com):
-
-1. Enable Organizations and disable Personal Accounts. Members choose or create
-   a workspace through Clerk's organization flow.
-2. Set `CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` in `.dev.vars`. The app reads
-   public configuration from `/auth/config`; no separate Vite key is needed.
-3. Send `user.created/updated/deleted`, `organization.created/updated/deleted`,
-   `organizationMembership.created/updated/deleted`, and
-   `session.ended/removed/revoked` events to `<origin>/auth/webhook`. Set
-   `CLERK_WEBHOOK_SIGNING_SECRET`. Local delivery needs a reachable URL or webhook
-   forwarder. These events reconcile memberships and revoke open file sockets.
-4. To connect an agent with OAuth, follow [the agent setup guide](docs/agents.md).
-
-Each deployment uses its own Clerk application URLs, OAuth clients, and webhook
-endpoint. [sharpner.app](https://sharpner.app) uses a production Clerk instance;
-use a development instance for local work.
 
 ## Verify changes
 
@@ -68,7 +46,7 @@ never copy a deployer's `wrangler.jsonc`, which targets production.
 Tests run in Node and use at most four workers. Type checking regenerates ignored
 Worker resource types; `worker/env.d.ts` declares the secrets and optional browser
 binding without requiring local credentials. CI runs these same checks from
-the example configuration; it does not need Clerk secrets or a Cloudflare token.
+the example configuration; it does not need a Cloudflare token.
 
 `pnpm test:stress` runs the optional canvas-layout stress suite with one worker.
 It covers 50,000-node pages, edit bursts, nested sections, 10,000 comments, repeated
@@ -79,16 +57,14 @@ For UI changes, also check the actual app at desktop and narrow mobile widths,
 keyboard navigation, focus restoration, and reduced-motion settings. Capture
 interaction changes in a short video when useful. Keep verification media outside
 the checkout and attach it to the pull request; do not commit recordings or test
-screenshots. Agents and people can launch an isolated, production-free instance,
-sign in a verification member and connect an agent over MCP with the
+screenshots. Agents and people can launch an isolated, production-free instance
+and drive it in a browser and over MCP with the
 [`verify-sharpner` skill](.agents/skills/verify-sharpner/SKILL.md).
 
 For startup changes, measure direct file opens and cached refreshes through a
 visible, fully revealed canvas preview, as well as the workspace file grid. Include
 normal motion, a file with multiple frames using preview batches, and production
-cache headers. Separately measure real sign-in initialization and authenticated
-socket readiness; simulated auth and local responses omit those waits. A successful
-metadata response or an error page does not verify canvas loading.
+cache headers. A successful metadata response or an error page does not verify canvas loading.
 
 ## Code conventions
 
@@ -100,8 +76,7 @@ metadata response or an error page does not verify canvas loading.
   screenshots agree. Auto-height changes must reflow surrounding sections.
 - Preserve revision checks, source-cache budgets, request backpressure, and the
   first-camera-fit guard when changing the realtime client or renderer.
-- Keep browser sessions and agent credentials on their separate entry points.
-  Every operation remains scoped to a current workspace member.
+- Keep `worker/guard.ts` in front of every Worker route. It is the only protection.
 - Use [shadcn/ui's component catalog](https://ui.shadcn.com/docs/components)
   before adding custom app controls. Generated primitives live in
   `src/components/ui`; add missing ones with
@@ -109,13 +84,12 @@ metadata response or an error page does not verify canvas loading.
 - The interface uses [Mira preset `b1D6KRrU`](https://ui.shadcn.com/create?preset=b1D6KRrU)
   with Sharpner's amber primary and logo. Theme roles are in `src/styles.css`.
   App CSS owns layout, canvas rendering, touch targets, and glass surfaces.
-  Clerk uses the same theme variables. Canvas design documents render in isolated
-  frames and have their own tokens and components.
+  Canvas design documents render in isolated frames and have their own tokens and components.
 - Add tests at the interface that exercises the behavior. Avoid tests that merely
   restate implementation details or snapshot generated shadcn markup.
 
 See [architecture](docs/architecture.md) for the source map, rendering model,
-known limitations, and identity invariants.
+known limitations, and access rules.
 
 ## Agent instruction text
 
@@ -134,6 +108,12 @@ Full STE dictionary compliance requires a separate vocabulary review.
 
 ## Deploy your own instance
 
+Running it on your own machine is the intended use. A deployment gives out no designs
+until you name its host in `ALLOWED_HOSTS`, and from then on it is open to anybody who
+finds it. Put a login in front of the whole host first, such as
+[Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/).
+Agents have to pass that login too.
+
 ```sh
 pnpm exec wrangler login
 pnpm exec wrangler d1 create sharpner
@@ -144,31 +124,16 @@ Copy the new D1 database ID into `wrangler.jsonc`. Choose your own Worker,
 database, and bucket names if needed; if you rename the database, update the
 `db:migrate` and `deploy` scripts in `package.json` too.
 
-Store production credentials in Cloudflare:
+Set `ALLOWED_HOSTS` in `wrangler.jsonc`'s `vars` to your host. The environment variable of
+the same name wins over it when it is set. Both are read when the app is built:
 
 ```sh
-pnpm exec wrangler secret put CLERK_PUBLISHABLE_KEY
-pnpm exec wrangler secret put CLERK_SECRET_KEY
-pnpm exec wrangler secret put CLERK_WEBHOOK_SIGNING_SECRET
 pnpm deploy
 ```
 
 The deploy command builds the app, applies remote D1 migrations, and deploys the
 Worker. Durable Object migrations are managed by Wrangler. Account for Browser
 Rendering usage if you keep that optional binding.
-
-Set Clerk's application URLs and webhook destination to the deployed origin.
-Put optional public OAuth settings in `wrangler.jsonc`'s `vars`; actual credentials
-belong in Worker secrets. Verify sign-in, workspace creation, file creation, and
-agent authorization against your own instance.
-
-To email members when they are mentioned, add the `RESEND_API_KEY` secret and set `EMAIL_FROM` to a sender on a
-domain verified with Resend. Without them, mentions still notify in the app. Mention emails link to `APP_ORIGIN`
-when it is set.
-
-When moving to a custom domain, set `APP_ORIGIN` to its HTTPS origin in `vars`.
-Browser file links on the old host then open the same path on the new domain
-before Clerk initializes. Keep the old hostname enabled while those links are in use.
 
 ## Pull requests
 

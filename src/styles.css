@@ -1,4 +1,4 @@
-@layer theme, base, clerk, components, utilities;
+@layer theme, base, components, utilities;
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
@@ -125,8 +125,6 @@
   --line: var(--border);
   --line-strong: var(--input);
   --muted-text: var(--muted-foreground);
-  --brand: var(--primary);
-  --brand-ink: var(--primary-foreground);
   --danger: var(--destructive);
   --canvas: #f7f7f7;
   --live: #4fd18b;
@@ -214,7 +212,6 @@
   .canvas-dots { background: radial-gradient(90% 55% at 50% 0%, var(--sheet-glow), transparent 70%), radial-gradient(circle, var(--dot) 1px, transparent 1.3px) 0 0 / 22px 22px, var(--canvas); }
   .panel { border-radius: 18px; background: var(--card); box-shadow: inset 0 1px 0 var(--hi); }
   .floaty { background: var(--float); box-shadow: var(--float-shadow); backdrop-filter: blur(20px) saturate(1.3); }
-  .lift { box-shadow: var(--lift); }
   .key { color: var(--foreground); background: var(--key); box-shadow: var(--key-shadow); }
   .key-primary { color: var(--primary-foreground); background: var(--pkey); box-shadow: var(--pkey-shadow); }
   .key-destructive { color: #fff; background: var(--dkey); box-shadow: var(--dkey-shadow); }
@@ -306,19 +303,13 @@ button { -webkit-tap-highlight-color: transparent; }
 /* ---- Workspace home ----
    Graphite: the header sits on the shell and the page is a rounded sheet inset 8px from it.
    File covers sit in recessed wells; the app's own cover images fill them. */
-body:has(.home), body:has(.account-screen) { background: var(--shell); }
+body:has(.home) { background: var(--shell); }
 .home { display: flex; flex-direction: column; min-height: 100%; padding: 0 calc(8px + var(--safe-right)) calc(8px + var(--safe-bottom)) calc(8px + var(--safe-left)); }
 .home-header { display: flex; align-items: center; gap: 4px; flex: none; height: calc(56px + var(--safe-top)); padding: var(--safe-top) 4px 0; }
 .home-mark { outline: none; }
 .home-mark:focus-visible { box-shadow: var(--key-shadow), 0 0 0 2px var(--ring); }
 .home-header-divider { padding: 0 8px; font-size: 13px; color: var(--faint); }
-.home-header .workspace-switcher { min-width: 0; }
-.home-header .workspace-trigger { max-width: 280px; min-width: 0; height: 32px; padding: 0 10px 0 4px; gap: 8px; border-radius: var(--radius-md); font-size: 13px; font-weight: 500; }
-/* Clerk defines its own --accent on this element, so the hover fill uses --hi. */
-.home-header .workspace-trigger:is(:hover, :focus-visible, :active, .cl-open) { background: var(--hi); color: var(--foreground); }
-.home-header .workspace-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; }
-.home-header .workspace-avatar { width: 24px; height: 24px; border-radius: 7px; }
-.home-header .workspace-trigger-icon { color: var(--faint); }
+.home-header .workspace-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; }
 .home-header-actions { display: flex; align-items: center; gap: 12px; margin-left: auto; flex: none; }
 .connect-agent { height: 32px; gap: 6px; padding-inline: 10px; font-size: 13px; }
 .home-sheet { display: flex; flex-direction: column; flex: 1; min-width: 0; }
@@ -351,12 +342,7 @@ a.file-cover:focus-visible { box-shadow: var(--well-shadow), 0 0 0 2px var(--rin
 .home-empty { flex: none; gap: 20px; padding: 80px 24px; border-radius: 18px; }
 .home-empty [data-slot=empty-title] { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
 .home-empty [data-slot=empty-description] { font-size: 13px; line-height: 1.6; }
-:is(.home-empty, .workspace-onboarding) [data-slot=empty-icon] { width: 40px; height: 40px; margin-bottom: 12px; border-radius: 12px; color: var(--muted-foreground); }
-.workspace-onboarding { display: flex; flex-direction: column; align-items: center; gap: 32px; padding: 40px 0 16px; }
-.workspace-onboarding .workspace-onboarding-title { font-size: 22px; line-height: 30px; font-weight: 600; letter-spacing: -0.03em; }
-.workspace-onboarding [data-slot=empty-description] { font-size: 13px; }
-.workspace-onboarding .onboarding-clerk { width: 100%; max-width: 420px; }
-.workspace-onboarding .onboarding-card { width: 100%; max-width: 100%; }
+.home-empty [data-slot=empty-icon] { width: 40px; height: 40px; margin-bottom: 12px; border-radius: 12px; color: var(--muted-foreground); }
 @media (max-width: 959px) {
   .home-main { padding: 32px 32px 48px; }
   .file-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px 20px; }
@@ -364,7 +350,6 @@ a.file-cover:focus-visible { box-shadow: var(--well-shadow), 0 0 0 2px var(--rin
 @media (max-width: 639px) {
   :root { --page-gutter: 16px; }
   .home-header-divider { padding: 0 6px; }
-  .home-header .workspace-trigger { padding-right: 6px; }
   .home-header-actions { gap: 10px; }
   .connect-agent { width: 32px; padding: 0; }
   .connect-agent-label { display: none; }
@@ -378,21 +363,6 @@ a.file-cover:focus-visible { box-shadow: var(--well-shadow), 0 0 0 2px var(--rin
   .new-file-short { display: inline; }
   .file-grid { grid-template-columns: minmax(0, 1fr); gap: 28px; }
 }
-
-/* ---- In-app sign-in ---- Clerk's prebuilt SignIn or SignUp, centred on a dotted sheet. */
-.account-screen { display: flex; min-height: 100%; padding: calc(8px + var(--safe-top)) calc(8px + var(--safe-right)) calc(8px + var(--safe-bottom)) calc(8px + var(--safe-left)); }
-.account-sheet { display: grid; place-items: center; flex: 1; min-width: 0; padding: 24px 8px; border-radius: 18px; box-shadow: inset 0 1px 0 var(--hi); }
-
-/* ---- Clerk ----
-   The appearance object in App.tsx maps Clerk's elements to our classes: the logo tile, and focus, error and hover
-   on controls whose surface our classes replace. Target element classes only; Clerk warns about selectors that
-   depend on its internal DOM structure. */
-.clerk-logo-tile { display: grid; place-items: center; width: 48px; height: 48px; margin-inline: auto; border-radius: 13px; background: var(--key); box-shadow: var(--key-shadow); }
-.clerk-logo-mark { width: 26px; height: 26px; }
-[class*="cl-"].well:focus, [class*="cl-"].well:focus-visible { box-shadow: var(--well-shadow), 0 0 0 1px var(--ring); }
-[class*="cl-"].well[aria-invalid=true] { box-shadow: var(--well-shadow), 0 0 0 1px var(--destructive); }
-[class*="cl-"]:is(.key, .key-primary):hover { filter: brightness(1.08); }
-[class*="cl-"]:is(.key, .key-primary):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
 /* ---- Editor ----
    Graphite: the editor is the shell, and the canvas is a rounded sheet inset from it. The sheet is the stage: the
@@ -594,7 +564,6 @@ body:has(.editor) { --toast-offset: 116px; }
 
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 @keyframes fade { from { opacity: 0; } }
-@keyframes spin { to { transform: rotate(360deg); } }
 .rise { animation: rise 0.24s var(--ease) both; }
 .fade-in { animation: fade 0.24s var(--ease) both; }
 
@@ -823,14 +792,6 @@ body:has(.editor) { --toast-offset: 116px; }
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45), 0 0 0 1px rgb(0 0 0 / 0.45), 0 0 18px -4px rgb(255 255 255 / 0.35); animation: chip-in 0.25s var(--ease);
 }
 .agent-spinner { flex: none; width: 12px; height: 12px; border-radius: 50%; }
-/* The landing page's agent cue still uses this mark. */
-.aperture {
-  width: 11px; height: 11px; border-radius: 50%; flex: none;
-  background: conic-gradient(var(--brand) 0 18%, transparent 18% 33%, var(--brand) 33% 51%, transparent 51% 66%, var(--brand) 66% 84%, transparent 84%);
-  -webkit-mask: radial-gradient(circle, transparent 2px, #000 2.5px);
-  mask: radial-gradient(circle, transparent 2px, #000 2.5px);
-  animation: spin 1.4s linear infinite;
-}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }

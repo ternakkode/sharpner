@@ -1,6 +1,6 @@
 # Comments
 
-Status: verified 2026-11-02 against commit 514347d (every step driven live).
+Status: verified 2026-12-29 on the change that removed sign-in (every step driven live).
 
 A member pins a comment to a spot on a frame, replies to it, and resolves it. The
 comments panel lists open and resolved threads. Agents read and answer the same
@@ -24,7 +24,7 @@ threads through MCP, and their replies appear in the member's panel.
 
 Preconditions:
 
-- Baseline preconditions, with the agent connected.
+- Baseline preconditions.
 - The member browser shows `/f/<fileId>` with one rendered frame `<nodeId>`. Make
   it with the first five steps of [Agent MCP loop](./agent-mcp-loop.md) up to
   **Add a frame**, or with the file canvas fixture.
@@ -37,7 +37,7 @@ Preconditions:
   textbox `Your comment` appears with the location `Page 1 · <frame name>`.
 - **Post it.** Run `node $V ab find label "Your comment" fill "Make the heading
   larger"`, then `node $V ab find role button click --name "Post comment"`. The pin
-  `Comment 1 by Sharpner Verify: Make the heading larger` appears, and the thread
+  `Comment 1 by Designer: Make the heading larger` appears, and the thread
   opens. Run `node $V capture comments pinned`.
 - **Reply.** Run `node $V ab find label "Reply to comment" fill "Agreed, bumping to
   text-5xl"`, then `node $V ab find role button click --name "Reply" --exact`, then
@@ -49,7 +49,7 @@ Preconditions:
   edit."}'`, then `node $V ab wait --text "Done in the next edit."`. The reply
   appears in the open thread without a reload.
 - **Resolve.** Run `node $V ab find role button click --name "Resolve" --exact`,
-  then `node $V ab wait --text "Resolved by Sharpner Verify"`. The dock button reads
+  then `node $V ab wait --text "Resolved by Designer"`. The dock button reads
   `Comments, 0 open`. Run `node $V capture comments resolved`.
 - **Second view.** Run `node $V mcp list_comments
   '{"fileId":"<fileId>","status":"resolved"}'`. The thread has `resolvedAt` and

@@ -24,7 +24,7 @@ page menu, and the URL follows the page. The zoom toolbar changes and fits the v
 
 Preconditions:
 
-- Baseline preconditions, with the agent connected.
+- Baseline preconditions.
 - A file with two frames on its first page and an empty second page. Make it with
   MCP: `node $V mcp create_file '{"workspaceId":"<workspaceId>","name":"Verify
   canvas"}'`, then `node $V mcp create_section
@@ -71,7 +71,7 @@ Preconditions:
 
 - A frame on `Rendering…` with no iframe means the browser cannot send on its
   socket. Doctor's `browser-sockets` row fails. Run `node $V ab close`, then
-  `node $V signin`.
+  open the file again.
 - Thumbnails render only for a page that a member views. A frame made while no
   member has the page open stays without a thumbnail until someone opens it.
 - The page menu button's name is the page name alone. Page options add the design

@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Actor, CanvasNode } from "../shared/types";
 
-const mocks = vi.hoisted(() => ({ authenticate: vi.fn(), fileFor: vi.fn(), approve: vi.fn(), approvals: vi.fn(), node: vi.fn(), apply: vi.fn(), order: [] as string[] }));
-vi.mock("./auth", async (original) => ({ ...await original<typeof import("./auth")>(), authenticate: mocks.authenticate }));
+const mocks = vi.hoisted(() => ({ fileFor: vi.fn(), approve: vi.fn(), approvals: vi.fn(), node: vi.fn(), apply: vi.fn(), order: [] as string[] }));
+vi.mock("./member", () => ({ MEMBER: { id: "alice", login: "alice", name: "Alice", avatar_url: null } }));
 vi.mock("./data", async (original) => ({ ...await original<typeof import("./data")>(), fileFor: mocks.fileFor,
   room: () => ({ approve: mocks.approve, approvals: mocks.approvals, node: mocks.node, apply: mocks.apply, agentActivity: async () => {},
     nodes: async () => [frame, component], outline: async () => [{ id: "page", name: "Screens", sort: 0, nodes: [frame] }],
@@ -10,13 +10,11 @@ vi.mock("./data", async (original) => ({ ...await original<typeof import("./data
 }));
 import { mcp } from "./mcp";
 
-const user = { id: "alice", login: "alice", name: "Alice", avatar_url: null };
 const actor: Actor = { id: "alice", name: "Alice's agent", avatar: null, agent: true };
 const frame = { id: "home", pageId: "page", parentId: null, kind: "frame", name: "Home", x: 0, y: 0, order: 1, width: 390, height: 800,
   measuredHeight: null, src: null, thumbLo: null, thumbHi: null, rev: 2,
   createdAt: Date.UTC(2026, 10, 1), changedAt: Date.UTC(2026, 10, 3) } as CanvasNode;
 const component = { ...frame, id: "button", kind: "component", name: "Button" } as CanvasNode;
-let scopes: string[];
 
 async function call(name: string, args: unknown) {
   const response = await mcp.request("https://sharpner.example/", { method: "POST",
@@ -28,8 +26,7 @@ async function call(name: string, args: unknown) {
 }
 
 beforeEach(() => {
-  vi.resetAllMocks(); scopes = ["sharpner:read", "sharpner:write"];
-  mocks.authenticate.mockImplementation(async () => ({ user, method: "oauth", scopes }));
+  vi.resetAllMocks();
   mocks.fileFor.mockResolvedValue({ id: "file", name: "App", workspace_id: "acme" });
   mocks.approvals.mockResolvedValue([]);
   mocks.node.mockResolvedValue({ ...frame, source: "<main/>" });
@@ -65,10 +62,7 @@ describe("agent approvals", () => {
     expect(mocks.approve).not.toHaveBeenCalled();
   });
 
-  it("blocks read-only connections and files outside the member's workspaces", async () => {
-    scopes = ["sharpner:read"];
-    expect((await approve([{ nodeId: "home", approved: true }])).isError).toBe(true);
-    scopes = ["sharpner:read", "sharpner:write"];
+  it("refuses files outside the member's workspaces", async () => {
     mocks.fileFor.mockResolvedValue(null);
     expect((await approve([{ nodeId: "home", approved: true }])).isError).toBe(true);
     expect(mocks.approve).not.toHaveBeenCalled();

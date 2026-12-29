@@ -1,9 +1,9 @@
 import { Hono, type Context } from "hono";
-import { auth, authenticate, authErrorStatus, clerkClient, sessionPrincipal, type AppEnv } from "./auth";
+import { guardHost, guardOrigin } from "./guard";
+import { MEMBER, WORKSPACE_ID } from "./member";
 import { serveAsset, servePreviewBatch } from "./assets";
 import { createFile, fileFor, newShareToken, room, sharedFile, workspaceFiles, workspaceFor } from "./data";
 import { mcp } from "./mcp";
-import { oauth } from "./oauth";
 import { hostToken } from "./render-host";
 import { newComment, commentReply, commentResolution } from "./comment-schema";
 import { DELETE_COMMENT_DENIED, mayDeleteMessage, mayDeleteThread } from "../shared/comments";
@@ -14,12 +14,14 @@ import { z } from "zod";
 export { FileRoom } from "./room";
 export { ThumbnailQueue } from "./thumbnail-queue";
 
+type AppEnv = { Bindings: Env; Variables: { user: typeof MEMBER } };
 const app = new Hono<AppEnv>();
 
-app.route("/auth", auth);
+app.use(guardHost);
+app.use("/api/*", guardOrigin);
+app.use("/mcp/*", guardOrigin);
 app.route("/mcp", mcp);
-app.route("/.well-known", oauth);
-app.onError((err, c) => c.json({ error: err.message }, authErrorStatus(err) ?? 500));
+app.onError((err, c) => c.json({ error: err.message }, 500));
 
 // ---- render host: a machine lending its Chrome; its token is the only credential ----
 
@@ -34,8 +36,6 @@ app.get("/api/render-host/socket", async (c) => {
 
 // ---- view-only links: the token is the only credential ------------------------
 
-/** Lease for a link viewer's socket; the client reconnects (and the token is rechecked) when it lapses. */
-const VIEWER_LEASE_MS = 60 * 60 * 1000;
 const validToken = (token: string) => /^[A-Za-z0-9_-]{43}$/.test(token);
 
 app.get("/api/shared/:token", async (c) => {
@@ -48,8 +48,6 @@ app.get("/api/shared/:token", async (c) => {
 });
 
 app.get("/api/shared/:token/ws", async (c) => {
-  const origin = c.req.header("origin");
-  if (origin && origin !== new URL(c.req.url).origin) return c.json({ error: "bad origin" }, 403);
   const token = c.req.param("token");
   const file = validToken(token) ? await sharedFile(c.env, token) : null;
   if (!file) return c.json({ error: "This link is no longer shared" }, 404);
@@ -57,41 +55,26 @@ app.get("/api/shared/:token/ws", async (c) => {
   headers.set("x-file", file.id);
   headers.set("x-origin", new URL(c.req.url).origin);
   headers.delete("x-actor");
-  headers.delete("x-session-principal");
-  headers.delete("x-session-id");
   headers.set("x-share-token", token);
-  headers.set("x-session-expiry", String(Date.now() + VIEWER_LEASE_MS));
   return room(c.env, file.id).fetch(new Request(c.req.url, { headers }));
 });
 
-// ---- everything else under /api needs a browser session ---------------------
+// ---- everything else under /api acts as the built-in member -------------------
 
 const api = new Hono<AppEnv>();
 
 api.use(async (c, next) => {
   c.header("cache-control", "no-store");
-  const origin = c.req.header("origin");
-  if (origin && origin !== new URL(c.req.url).origin) return c.json({ error: "bad origin" }, 403);
-  if (!["GET", "HEAD", "OPTIONS"].includes(c.req.method) && !origin && !/^Bearer\s+/i.test(c.req.header("authorization") ?? "")) {
-    return c.json({ error: "Same-origin request or session bearer token required" }, 403);
-  }
-  const identity = await authenticate(c.env, c.req.raw, "session");
-  if (!identity) return c.json({ error: "unauthorized" }, 401);
-  c.set("identity", identity);
-  c.set("user", identity.user);
+  c.set("user", MEMBER);
   await next();
 });
 
-api.onError((err, c) => c.json({ error: err.message }, authErrorStatus(err) ?? 400));
+api.onError((err, c) => c.json({ error: err.message }, 400));
 
 api.get("/me", async (c) => {
-  const { user, workspaces, organizationId } = c.get("identity");
-  const active = workspaces.find((w) => w.clerkOrganizationId === organizationId);
-  const files = active ? await workspaceFiles(c.env, active.id) : [];
-  return c.json({ user, workspaces, activeWorkspaceId: active?.id ?? null, files });
+  const [workspace, files] = await Promise.all([workspaceFor(c.env, c.get("user").id, WORKSPACE_ID), workspaceFiles(c.env, WORKSPACE_ID)]);
+  return c.json({ user: c.get("user"), workspace, files });
 });
-
-// Workspaces are Clerk Organizations; creation, invitations and membership live in Clerk.
 
 api.get("/workspaces/:id", async (c) => {
   const workspace = await workspaceFor(c.env, c.get("user").id, c.req.param("id"));
@@ -118,8 +101,7 @@ api.get("/files/:id", async (c) => {
     c.env.DB.prepare(`SELECT share_token FROM files WHERE id = ?`).bind(file.id).first<{ share_token: string | null }>(),
   ]);
   // Other files in the workspace are the candidates for this file's library.
-  return c.json({ user: c.get("user"), file, workspace, files: others.results, shareToken: share?.share_token ?? null,
-    principal: sessionPrincipal(c.get("identity")), sessionExpiresAt: c.get("identity").sessionExpiresAt });
+  return c.json({ user: c.get("user"), file, workspace, files: others.results, shareToken: share?.share_token ?? null });
 });
 
 api.patch("/files/:id", async (c) => {
@@ -134,7 +116,7 @@ api.patch("/files/:id", async (c) => {
   return c.body(null, 204);
 });
 
-/** Deletes a file and its canvas. Only workspace owners (Clerk org admins) may delete. */
+/** Deletes a file and its canvas. Only workspace owners may delete. */
 api.delete("/files/:id", async (c) => {
   const file = await fileFor(c.env, c.get("user").id, c.req.param("id"));
   if (!file) return c.json({ error: "not found" }, 404);
@@ -210,12 +192,12 @@ function notifyAfterResponse(c: Context<AppEnv>, file: { id: string; name: strin
   recipients: Awaited<ReturnType<typeof resolveMentions>>, locate: () => Promise<string>) {
   if (!recipients.length) return;
   c.executionCtx.waitUntil(deliverMentions(c.env, {
-    workspaceId: file.workspace_id, file, origin: c.env.APP_ORIGIN || new URL(c.req.url).origin,
+    workspaceId: file.workspace_id, file,
     thread: { id: thread.id, number: thread.number, pageId: thread.anchor.pageId }, message: thread.messages.at(-1)!,
   }, recipients, locate));
 }
 
-// Notifications: the signed-in member's own inbox, across workspaces they still belong to.
+// Notifications: the member's own inbox, across workspaces they still belong to.
 
 api.get("/notifications", async (c) => c.json(await listNotifications(c.env, c.get("user").id)));
 
@@ -277,30 +259,9 @@ api.patch("/files/:id/nodes/:nodeId/approval", async (c) => {
   return c.json({ approval: result ?? null });
 });
 
-/** Renew an existing connection with a freshly verified session and current file access. */
-api.post("/files/:id/session", async (c) => {
-  const { user, sessionExpiresAt, sessionId } = c.get("identity");
-  if (!sessionId || typeof sessionExpiresAt !== "number" || !Number.isFinite(sessionExpiresAt) || sessionExpiresAt <= Date.now()) {
-    return c.json({ error: "A current Clerk session is required" }, 401);
-  }
-  const { cid } = await c.req.json<{ cid?: unknown }>();
-  if (typeof cid !== "string" || !cid || cid.length > 128) return c.json({ error: "Invalid connection" }, 400);
-  const file = await fileFor(c.env, user.id, c.req.param("id"));
-  if (!file) return c.json({ error: "not found" }, 404);
-  const lease = await room(c.env, file.id).renewSession(file.id, cid, user.id, sessionId, sessionExpiresAt);
-  return lease ? c.json(lease) : c.json({ error: "Connection is no longer current" }, 409);
-});
-
 /** Upgrades to the file's realtime WebSocket. */
 api.get("/files/:id/ws", async (c) => {
   const user = c.get("user");
-  const { sessionExpiresAt } = c.get("identity");
-  if (typeof sessionExpiresAt !== "number" || !Number.isFinite(sessionExpiresAt) || sessionExpiresAt <= Date.now()) {
-    return c.json({ error: "A current Clerk session is required" }, 401);
-  }
-  // Browsers always send Origin on WebSocket upgrades; refuse other sites riding the session cookie.
-  const origin = c.req.header("origin");
-  if (origin && origin !== new URL(c.req.url).origin) return c.json({ error: "bad origin" }, 403);
   const file = await fileFor(c.env, user.id, c.req.param("id"));
   if (!file) return c.json({ error: "not found" }, 404);
   await c.env.DB.prepare(`UPDATE users SET last_file_id = ? WHERE id = ?`).bind(file.id, user.id).run();
@@ -309,45 +270,7 @@ api.get("/files/:id/ws", async (c) => {
   headers.set("x-file", file.id);
   headers.set("x-origin", new URL(c.req.url).origin);
   headers.set("x-actor", JSON.stringify({ id: user.id, name: user.name, avatar: user.avatar_url }));
-  // Never trust a client-supplied lease: only the verified JWT sets its lifetime.
-  headers.set("x-session-expiry", String(sessionExpiresAt));
-  // Bind renewal to this exact verified Clerk session, never a caller-supplied header.
-  headers.delete("x-session-id");
-  if (c.get("identity").sessionId) headers.set("x-session-id", c.get("identity").sessionId!);
-  // This internal header is always replaced, including when no principal can be issued.
-  headers.delete("x-session-principal");
-  const principal = sessionPrincipal(c.get("identity"));
-  if (principal) headers.set("x-session-principal", JSON.stringify(principal));
   return room(c.env, file.id).fetch(new Request(c.req.url, { headers }));
-});
-
-// Optional agent keys are Clerk user-scoped keys. OAuth is the primary MCP connection.
-
-api.get("/keys", async (c) => {
-  const result = await clerkClient(c.env).apiKeys.list({ subject: c.get("identity").clerkUserId, limit: 100 });
-  return c.json(result.data.filter((k) => !k.revoked && !k.expired).map((k) => ({
-    id: k.id, name: k.name, scopes: k.scopes, expiration: k.expiration,
-    created_at: k.createdAt, last_used_at: k.lastUsedAt,
-  })));
-});
-
-api.post("/keys", async (c) => {
-  const { name } = await c.req.json<{ name: string }>();
-  const userId = c.get("identity").clerkUserId;
-  const key = await clerkClient(c.env).apiKeys.create({
-    name: name?.trim().slice(0, 80) || "My agent", subject: userId, createdBy: userId,
-    scopes: ["sharpner:read", "sharpner:write"], secondsUntilExpiration: 90 * 24 * 60 * 60,
-  });
-  if (!key.secret) throw new Error("Clerk did not return an agent key");
-  return c.json({ key: key.secret });
-});
-
-api.delete("/keys/:id", async (c) => {
-  const client = clerkClient(c.env);
-  const key = await client.apiKeys.get(c.req.param("id"));
-  if (key.subject !== c.get("identity").clerkUserId) return c.json({ error: "not found" }, 404);
-  await client.apiKeys.revoke({ apiKeyId: key.id, revocationReason: "Revoked by member" });
-  return c.body(null, 204);
 });
 
 app.route("/api", api);

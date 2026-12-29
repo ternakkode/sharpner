@@ -48,7 +48,7 @@ function fixture(browser = false, viewing = browser) {
     catch (error) { db.exec("ROLLBACK TO write; RELEASE write"); throw error; }
   } };
   const pending = new Set<Promise<unknown>>();
-  const ctx = { storage, getWebSockets: () => viewing ? [{ readyState: 1, deserializeAttachment: () => ({presence:{pageId}, sessionExpiresAt:Date.now()+60_000}) }] : [], waitUntil(promise: Promise<unknown>) {
+  const ctx = { storage, getWebSockets: () => viewing ? [{ readyState: 1, deserializeAttachment: () => ({presence:{pageId}}) }] : [], waitUntil(promise: Promise<unknown>) {
     const settled = promise.catch(() => {});
     pending.add(settled);
     void settled.finally(() => pending.delete(settled));

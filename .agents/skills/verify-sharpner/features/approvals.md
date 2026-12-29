@@ -7,7 +7,7 @@ and `read_nodes`.
 
 ## Preconditions
 
-- Baseline, with the agent connected.
+- Baseline preconditions.
 - A fixture file with one frame:
 
 ```sh
@@ -24,12 +24,12 @@ node $V mcp create_nodes '{"fileId":"<fileId>","nodes":[{"kind":"frame","name":"
   button becomes `Approved` with a pressed state. Run `node $V capture approvals approved`.
 - **Second view.** Run `node $V mcp read_nodes '{"fileId":"<fileId>","nodeIds":["<nodeId>"]}'`.
   The node has `createdAt`, `changedAt` and `approval` with `approvedBy`
-  `Sharpner Verify` and `changedSinceApproval: false`.
+  `Designer` and `changedSinceApproval: false`.
 - **Agent edit.** Run `node $V mcp edit_node_source` to change `Home` to `Welcome`.
   Without a reload, the button reads `Approve again`. Run `node $V capture approvals changed`.
 - **Agent approval.** Run `node $V mcp update_nodes
   '{"fileId":"<fileId>","updates":[{"nodeId":"<nodeId>","approved":true}]}'`. The
-  button returns to `Approved`; its tooltip names `Sharpner Verify's agent`.
+  button returns to `Approved`; its tooltip names `Designer's agent`.
 - **Withdraw.** Select `Approved`, then `Withdraw` in the dialog. The button reads
   `Approve`.
 - **Narrow width.** Run `node $V ab set viewport 390 844`. The bar keeps `Approve`

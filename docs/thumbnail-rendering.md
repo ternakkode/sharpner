@@ -343,7 +343,7 @@ switch rendering, and lazy admission avoids unviewed edits.
 ## Cost comparison and recommendation
 
 This is an incremental thumbnail/screenshot cost model, not the cost of the whole
-product. It excludes Clerk, the shared Workers plan fee, ordinary file operations,
+product. It excludes the shared Workers plan fee, ordinary file operations,
 and any client device cost. It uses marginal rates before shared included usage:
 [Browser Run](https://developers.cloudflare.com/browser-run/pricing/),
 [R2](https://developers.cloudflare.com/r2/pricing/),

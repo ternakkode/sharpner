@@ -51,8 +51,8 @@ the map says, decide which it is:
    `worker/mcp.ts`. Name a concrete source path before you call one missing.
    Merge the recipes into as few app states as you can.
 5. **Drive every feature live.** You own all driving. Follow the verify-sharpner
-   SKILL.md: `launch`, `doctor`, `signin`, `mcp-login`, then each feature's
-   recipe through `verify.mjs`. Keep three rules for the whole pass:
+   SKILL.md: `launch`, `doctor`, then each feature's recipe through
+   `verify.mjs`. Keep three rules for the whole pass:
    - Run `doctor` before the first drive and again after any failed or surprising
      drive. If the instance looks healthy but the page is wedged, reload or
      relaunch; do not keep driving it.

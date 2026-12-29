@@ -1,15 +1,16 @@
 # Share link
 
-Status: verified 2026-11-02 against commit 514347d (every step driven live).
+Status: verified 2026-12-29 on the change that removed sign-in (every step driven live).
 
 A member creates a view link for a file. Anyone with the link can watch the file,
-live, without signing in. A link viewer cannot edit, select, or comment. The member
-can turn the link off, which disconnects viewers.
+live. A link viewer cannot edit, select, or comment. The member can turn the link
+off, which disconnects viewers. The link limits the view, not the person: whoever
+reaches the app can also open the file itself.
 
 ## Sub-features
 
 - `share-create`: `Share file`, then `Create link`, shows the `Share link` URL.
-- `share-view`: a signed-out viewer opens the link and sees rendered frames.
+- `share-view`: a link viewer opens the link and sees rendered frames.
 - `share-live`: an edit by the member's agent appears for the viewer without a reload.
 - `share-read-only`: the viewer has no comments, share or selection controls, and Delete changes nothing.
 - `share-turn-off`: `Turn off` stops the link and disconnects the viewer.
@@ -23,7 +24,7 @@ can turn the link off, which disconnects viewers.
 
 Preconditions:
 
-- Baseline preconditions, with the agent connected.
+- Baseline preconditions.
 - The member browser shows `/f/<fileId>` with a rendered frame `<nodeId>` in section
   `<sectionId>`. Use the [Agent MCP loop](./agent-mcp-loop.md) fixture.
 
@@ -36,9 +37,8 @@ Preconditions:
 - **Read the link.** Run `node $V ab get value 'input[aria-label="Share link"]'`.
   It prints `http://127.0.0.1:5199/s/<shareToken>?page=<pageId>`. Run `node $V
   capture share created`.
-- **Open it signed out.** Run `node $V viewer open '<share link>'`, then `node $V
+- **Open it as a viewer.** Run `node $V viewer open '<share link>'`, then `node $V
   viewer wait --fn 'document.querySelectorAll("[data-frame] iframe").length >= 1'`.
-  Run `node $V viewer eval 'window.Clerk?.user?.id ?? null'`, which prints `null`.
   Run `node $V capture --viewer share viewer`.
 - **Check read-only controls.** In the viewer ARIA snapshot, the `Collaboration`
   navigation is absent, each frame has `Interact with <frame name>`, and the
@@ -72,7 +72,7 @@ Preconditions:
 
 - `Create link` also copies the link. Headless clipboard access can fail and show a
   `Could not copy` toast. The link is still created; read it from the input.
-- The viewer is a separate browser profile with no Clerk session. Never sign it in.
+- The viewer is a separate browser profile, with its own local storage.
 - Link viewers read sources over the shared socket, so frames render only when
   Doctor's `browser-sockets` row passes for the member browser. The viewer uses the
   same init script.

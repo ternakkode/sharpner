@@ -5,14 +5,13 @@ import { editorPreload } from "../vite.editor-preload";
 
 type Bundle = NonNullable<IndexHtmlTransformContext["bundle"]>;
 const graph = () => ({
-  "assets/index-entry.js": { type: "chunk", fileName: "assets/index-entry.js", facadeModuleId: "/app/src/main.tsx", imports: ["assets/shared.js"], dynamicImports: ["assets/Editor-hashed.js", "assets/Landing-hashed.js"] },
+  "assets/index-entry.js": { type: "chunk", fileName: "assets/index-entry.js", facadeModuleId: "/app/src/main.tsx", imports: ["assets/shared.js"], dynamicImports: ["assets/Editor-hashed.js"] },
   "assets/shared.js": { type: "chunk", fileName: "assets/shared.js", facadeModuleId: null, imports: [], dynamicImports: [] },
-  "assets/Editor-hashed.js": { type: "chunk", fileName: "assets/Editor-hashed.js", facadeModuleId: "/app/src/Editor.tsx", imports: ["assets/index-entry.js", "assets/shared.js", "assets/canvas-hashed.js", "assets/drawer-hashed.js", "assets/canvas-hashed.js"], dynamicImports: ["assets/settings-hashed.js", "assets/Landing-hashed.js"] },
+  "assets/Editor-hashed.js": { type: "chunk", fileName: "assets/Editor-hashed.js", facadeModuleId: "/app/src/Editor.tsx", imports: ["assets/index-entry.js", "assets/shared.js", "assets/canvas-hashed.js", "assets/drawer-hashed.js", "assets/canvas-hashed.js"], dynamicImports: ["assets/settings-hashed.js"] },
   "assets/canvas-hashed.js": { type: "chunk", fileName: "assets/canvas-hashed.js", facadeModuleId: null, imports: ["assets/math-hashed.js"], dynamicImports: [] },
   "assets/math-hashed.js": { type: "chunk", fileName: "assets/math-hashed.js", facadeModuleId: null, imports: ["assets/canvas-hashed.js"], dynamicImports: [] },
   "assets/drawer-hashed.js": { type: "chunk", fileName: "assets/drawer-hashed.js", facadeModuleId: null, imports: [], dynamicImports: [] },
   "assets/settings-hashed.js": { type: "chunk", fileName: "assets/settings-hashed.js", facadeModuleId: "/app/src/AgentSettings.tsx", imports: [], dynamicImports: [] },
-  "assets/Landing-hashed.js": { type: "chunk", fileName: "assets/Landing-hashed.js", facadeModuleId: "/app/src/Landing.tsx", imports: [], dynamicImports: [] },
 }) as unknown as Bundle;
 
 async function transform(base = "/", bundle: Bundle | null = graph(), html = `<script type="module" src="${base}assets/index-entry.js"></script><link rel="modulepreload" href="${base}assets/shared.js">`) {
@@ -40,11 +39,10 @@ function run(output: string | HtmlTagDescriptor[], pathname: string) {
 }
 
 describe("early direct-file editor module preloads", () => {
-  it("emits the preload script after auth bootstrap and before the build's blocking stylesheet", async () => {
+  it("emits the preload script before the build's blocking stylesheet", async () => {
     const root = "/sharpner-editor-preload-fixture";
     const files: Record<string, string> = {
       [`${root}/index.html`]: `<!doctype html><html><head>
-        <script>window.__sharpnerAuthConfig = fetch("/auth/config");</script>
         <script type="module" src="/src/main.ts"></script>
         </head><body><div id="root"></div></body></html>`,
       [`${root}/src/main.ts`]: `import "./style.css"; import("./Editor.tsx").then((module) => { window.editor = module.Editor; });`,
@@ -69,12 +67,9 @@ describe("early direct-file editor module preloads", () => {
     const asset = output.output.find((item) => item.type === "asset" && item.fileName === "index.html");
     if (!asset || asset.type !== "asset") throw new Error("Production build did not emit index.html");
     const html = String(asset.source);
-    const authEnd = html.indexOf("</script>", html.indexOf("window.__sharpnerAuthConfig")) + "</script>".length;
     const preloadStart = html.lastIndexOf("<script", html.indexOf('document.createElement("link")'));
     const stylesheetStart = html.search(/<link\b[^>]*\brel="stylesheet"/i);
-    expect(authEnd).toBeGreaterThan("</script>".length);
-    expect(stylesheetStart).toBeGreaterThan(authEnd);
-    expect(preloadStart).toBeGreaterThan(authEnd);
+    expect(preloadStart).toBeGreaterThan(-1);
     expect(preloadStart).toBeLessThan(stylesheetStart);
   });
 
@@ -105,7 +100,7 @@ describe("early direct-file editor module preloads", () => {
     const links = run(await transform("/", bundle), "/f/file_a").map((link) => link.href);
     expect(links[0]).toBe("/assets/Editor-another-build.js");
     expect(new Set(links).size).toBe(links.length);
-    expect(links.some((href) => /settings|Landing|index-entry|shared/.test(href))).toBe(false);
+    expect(links.some((href) => /settings|index-entry|shared/.test(href))).toBe(false);
   });
 
   it("omits graph files already referenced by HTML, including single-quoted attributes", async () => {
@@ -128,11 +123,11 @@ describe("early direct-file editor module preloads", () => {
     expect(result.indexOf('document.createElement("link")')).toBeLessThan(result.indexOf("<link href='/assets/app.css'"));
   });
 
-  it("keeps the preload in the head after bootstrap when no stylesheet is emitted", async () => {
-    const html = `<html><head><script>window.__sharpnerAuthConfig = Promise.resolve({});</script></head><body></body></html>`;
+  it("keeps the preload in the head when no stylesheet is emitted", async () => {
+    const html = `<html><head></head><body></body></html>`;
     const output = await transform("/", graph(), html);
     const result = output as string;
-    expect(result.indexOf('document.createElement("link")')).toBeGreaterThan(result.indexOf("window.__sharpnerAuthConfig"));
+    expect(result.indexOf('document.createElement("link")')).toBeGreaterThan(-1);
     expect(result.indexOf('document.createElement("link")')).toBeLessThan(result.indexOf("</head>"));
   });
 

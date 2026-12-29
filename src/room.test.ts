@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setApiTokenGetter } from "./api";
 import { Room } from "./room";
 import { CanvasLayout } from "./canvas-layout";
 import { SECTION_GAP } from "../shared/layout";
@@ -30,66 +29,20 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", Socket);
   vi.stubGlobal("fetch", fetcher);
   fetcher.mockReset();
-  setApiTokenGetter(async () => "session_fixture");
   room = new Room("file_fixture");
 });
 afterEach(() => {
   room.close();
-  setApiTokenGetter(null);
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
-describe("canvas reconnect authorization", () => {
-  it("renews the verified socket lease before expiry without reconnecting or dropping the live canvas", async () => {
-    const token = vi.fn(async () => "fresh_session_fixture");
-    setApiTokenGetter(token);
-    const socket = start([node("screen")]);
-    const expiresAt = Date.now() + 60_000;
-    socket.receive({ type: "init", pages: room.pages, nodes: [...room.nodes.values()], cid: "current-tab", peers: [], library: null, sessionExpiresAt: expiresAt });
-    fetcher.mockImplementation(async () => Response.json({ expiresAt: Date.now() + 60_000 }));
-
-    await vi.advanceTimersByTimeAsync(130_000);
-
-    expect(Socket.instances).toHaveLength(1);
-    expect(room.status).toBe("open");
-    expect(room.nodes.has("screen")).toBe(true);
-    expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(fetcher).toHaveBeenCalledWith("/api/files/file_fixture/session", expect.objectContaining({
-      method: "POST", body: JSON.stringify({ cid: "current-tab" }),
-    }));
-    expect(token).toHaveBeenCalledWith({ skipCache: true });
-  });
-
-  it("aborts renewal and cancels future renewal work when the editor closes", async () => {
-    const socket = start([]);
-    socket.receive({ type: "init", pages: room.pages, nodes: [], cid: "current-tab", peers: [], library: null, sessionExpiresAt: Date.now() + 60_000 });
-    fetcher.mockReturnValue(new Promise(() => {}));
-    await vi.advanceTimersByTimeAsync(45_000);
-    expect(fetcher).toHaveBeenCalledTimes(1);
-    const signal = fetcher.mock.calls[0]![1]!.signal;
-    room.close();
-    expect(signal?.aborted).toBe(true);
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(fetcher).toHaveBeenCalledTimes(1);
-  });
-
-  it("retries a temporary renewal failure while the existing connection remains live", async () => {
-    const socket = start([]);
-    socket.receive({ type: "init", pages: room.pages, nodes: [], cid: "current-tab", peers: [], library: null, sessionExpiresAt: Date.now() + 60_000 });
-    fetcher.mockResolvedValueOnce(Response.json({ error: "temporary" }, { status: 503 }))
-      .mockImplementation(async () => Response.json({ expiresAt: Date.now() + 60_000 }));
-    await vi.advanceTimersByTimeAsync(50_000);
-    expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(Socket.instances).toHaveLength(1);
-    expect(room.status).toBe("open");
-  });
-
-  it.each([401, 403, 404])("stops reconnecting when the hidden upgrade failure is HTTP %s", async (status) => {
-    fetcher.mockResolvedValue(Response.json({ error: "unavailable" }, { status }));
+describe("canvas reconnect", () => {
+  it("stops reconnecting when the file no longer exists", async () => {
+    fetcher.mockResolvedValue(Response.json({ error: "not found" }, { status: 404 }));
     Socket.instances[0]!.disconnect();
     await vi.advanceTimersByTimeAsync(500);
-    expect(room.status).toBe("denied");
+    expect(room.status).toBe("gone");
     expect(fetcher).toHaveBeenCalledWith("/api/files/file_fixture", expect.objectContaining({
       headers: expect.any(Headers),
     }));
@@ -98,18 +51,8 @@ describe("canvas reconnect authorization", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  it("gets current session credentials before reconnecting an expired socket", async () => {
-    fetcher.mockResolvedValue(Response.json({}));
-    Socket.instances[0]!.disconnect(4001);
-    await vi.advanceTimersByTimeAsync(500);
-    const headers = fetcher.mock.calls[0]![1]!.headers as Headers;
-    expect(headers.get("authorization")).toBe("Bearer session_fixture");
-    expect(Socket.instances).toHaveLength(2);
-    expect(room.status).toBe("connecting");
-  });
-
-  it("backs off transient access-check failures without opening unauthenticated sockets", async () => {
-    fetcher.mockResolvedValueOnce(Response.json({ error: "Clerk unavailable" }, { status: 503 }))
+  it.each([403, 503])("backs off and recovers when the server answers HTTP %s for a while", async (status) => {
+    fetcher.mockResolvedValueOnce(Response.json({ error: "unavailable" }, { status }))
       .mockResolvedValueOnce(Response.json({}));
     Socket.instances[0]!.disconnect();
     await vi.advanceTimersByTimeAsync(500);
@@ -388,13 +331,13 @@ describe("canvas source working set", () => {
     room.needSources(["second"]); await tick(); supply(socket, "second");
     room.needSources(["first"]); await tick();
     fetcher.mockResolvedValue(Response.json({}));
-    socket.disconnect(4001);
+    socket.disconnect();
     await vi.advanceTimersByTimeAsync(500);
     const reconnected = start(nodes);
     await tick();
     expect(sourceIds(reconnected)).toEqual([]);
     expect(room.sources.get("first")?.rev).toBe(1);
-    expect(fetcher).toHaveBeenCalledTimes(1); // Session/file access is still revalidated.
+    expect(fetcher).toHaveBeenCalledTimes(1); // File access is still revalidated.
   });
 
   it("refreshes an already-visible screen when an agent changes its source revision", async () => {
@@ -501,7 +444,7 @@ describe("canvas source working set", () => {
     const frame = node("current");
     const retired = start([frame]);
     room.needSources([frame.id]); await tick(); supply(retired, frame.id);
-    fetcher.mockResolvedValue(Response.json({})); retired.disconnect(4001);
+    fetcher.mockResolvedValue(Response.json({})); retired.disconnect();
     await vi.advanceTimersByTimeAsync(500);
     const active = start([{ ...frame, rev: 2 }]); await tick(); supply(active, frame.id, "Current source", 2);
     supply(retired, frame.id, "Retired source", 1);

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ authenticate: vi.fn(), fileFor: vi.fn(), workspaceFor: vi.fn(), destroy: vi.fn(), setLibrary: vi.fn(), run: vi.fn(), all: vi.fn() }));
-vi.mock("./auth", async (original) => ({ ...await original<typeof import("./auth")>(), authenticate: mocks.authenticate }));
+const mocks = vi.hoisted(() => ({ fileFor: vi.fn(), workspaceFor: vi.fn(), destroy: vi.fn(), setLibrary: vi.fn(), run: vi.fn(), all: vi.fn() }));
+vi.mock("./member", () => ({ MEMBER: { id: "alice", login: "alice", name: "Alice", avatar_url: null } }));
 vi.mock("./data", async (original) => ({
   ...await original<typeof import("./data")>(),
   fileFor: mocks.fileFor, workspaceFor: mocks.workspaceFor,
@@ -14,13 +14,12 @@ import app from "./index";
 
 const user = { id: "alice", login: "alice", name: "Alice", avatar_url: null };
 const file = { id: "file_design", workspace_id: "ws", name: "Screens", library_id: null, created_at: 1, updated_at: 1 };
-const workspace = (role: "owner" | "member") => ({ id: "ws", name: "Design", role, clerkOrganizationId: "org_design" });
-const env = { DB: { prepare: () => ({ bind: () => ({ run: mocks.run, all: mocks.all }) }) } } as unknown as Env;
+const workspace = (role: "owner" | "member") => ({ id: "ws", name: "Design", role });
+const env = { ALLOWED_HOSTS: "sharpner.example", DB: { prepare: () => ({ bind: () => ({ run: mocks.run, all: mocks.all }) }) } } as unknown as Env;
 const remove = () => app.request(`https://sharpner.example/api/files/${file.id}`, { method: "DELETE", headers: { origin: "https://sharpner.example" } }, env);
 
 beforeEach(() => {
   vi.resetAllMocks();
-  mocks.authenticate.mockResolvedValue({ user, workspaces: [], organizationId: null, method: "session", scopes: [], clerkUserId: "user_clerk", sessionExpiresAt: Date.now() + 60_000 });
   mocks.fileFor.mockResolvedValue(file);
   mocks.all.mockResolvedValue({ results: [{ id: "dependent" }] });
 });

@@ -12,11 +12,9 @@ V=".agents/skills/verify-sharpner/scripts/verify.mjs"
 
 - `node $V launch` printed `Ready: http://127.0.0.1:5199`, and `node $V doctor` has
   no `FAIL` row.
-- `node $V signin` signed the member browser in as
-  `sharpner-verify+clerk_test@example.com` in the workspace `Sharpner Verify`.
-- `node $V mcp-login` connected the agent, for features that use MCP.
+- The browser and the agent act as the built-in member `Designer` in the workspace
+  `Designs`. Nothing signs in, and MCP calls need no credentials.
 - Each run starts with an empty workspace: no files, no comments, no share links.
-  The Clerk member and workspace persist between runs; the app data does not.
 - Never drive an instance that this run did not start.
 
 ## Driving conventions
@@ -33,7 +31,7 @@ V=".agents/skills/verify-sharpner/scripts/verify.mjs"
   the IDs that the previous MCP response printed. `get_app_state` lists the
   workspace ID.
 - Use the member browser (`ab`) for member actions and the viewer browser
-  (`viewer`) for signed-out actions.
+  (`viewer`) for share links.
 
 ## Proof and skip reporting
 
@@ -67,15 +65,14 @@ required state, commands and observable proof.
 
 ## Features
 
-- [Sign-in and workspace home](./sign-in-and-home.md): sign-in, the file grid,
-  New file, and search.
+- [Workspace home](./home.md): the file grid, New file, and search.
 - [File canvas](./file-canvas.md): direct file links, live frame rendering, page
   switching, and zoom.
-- [Agent MCP loop](./agent-mcp-loop.md): agent connection, MCP edits that appear
-  and render live on an open canvas, the member's selection, and agent screenshots.
+- [Agent MCP loop](./agent-mcp-loop.md): MCP edits that appear and render
+  live on an open canvas, the member's selection, and agent screenshots.
 - [Comments](./comments.md): pin, reply, resolve and reopen in the browser, and the
   same threads through MCP.
 - [Approvals and design dates](./approvals.md): approve a frame in the selection bar,
   see it flagged after an agent edit, and the same record through MCP.
-- [Share link](./share-link.md): create a view link, watch as a signed-out viewer,
+- [Share link](./share-link.md): create a view link, watch as a link viewer,
   confirm the viewer cannot edit, and turn the link off.

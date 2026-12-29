@@ -58,7 +58,7 @@ function fixture(browser = false, sockets: { deserializeAttachment(): unknown }[
   let pageId = "";
   let viewing = browser;
   const enqueue = vi.fn(async () => {});
-  const ctx = { storage, getWebSockets: () => !viewing ? [] : sockets.length ? sockets.map((s) => ({ readyState: 1, deserializeAttachment: () => ({ sessionExpiresAt: Date.now() + 60_000, ...s.deserializeAttachment() as object }) })) : [{ readyState: 1, deserializeAttachment: () => ({ presence: {pageId}, sessionExpiresAt: Date.now() + 60_000 }) }], waitUntil(promise: Promise<unknown>) {
+  const ctx = { storage, getWebSockets: () => !viewing ? [] : sockets.length ? sockets.map((s) => ({ readyState: 1, deserializeAttachment: () => s.deserializeAttachment() })) : [{ readyState: 1, deserializeAttachment: () => ({ presence: {pageId} }) }], waitUntil(promise: Promise<unknown>) {
     const settled = promise.catch(() => {});
     pending.add(settled);
     void settled.finally(() => pending.delete(settled));

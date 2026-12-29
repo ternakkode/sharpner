@@ -2,21 +2,21 @@
 
 export type FileRow = { id: string; workspace_id: string; name: string; library_id: string | null; created_at: number; updated_at: number };
 export type FileSummaryRow = Omit<FileRow, "workspace_id"> & { cover: string | null; used_by: number };
-export type WorkspaceRow = { id: string; name: string; role: "owner" | "member"; clerkOrganizationId: string };
+export type WorkspaceRow = { id: string; name: string; role: "owner" | "member" };
 
 export const room = (env: Env, fileId: string) => env.FILE_ROOM.get(env.FILE_ROOM.idFromName(fileId));
 
 export const workspacesFor = (env: Env, userId: string) =>
   env.DB.prepare(
-    `SELECT w.id, w.name, m.role, w.clerk_organization_id AS clerkOrganizationId
-     FROM workspaces w JOIN members m ON m.workspace_id = w.id JOIN users u ON u.id = m.user_id
-     WHERE m.user_id = ? AND w.clerk_organization_id IS NOT NULL AND u.clerk_user_id IS NOT NULL ORDER BY w.created_at`,
+    `SELECT w.id, w.name, m.role
+     FROM workspaces w JOIN members m ON m.workspace_id = w.id
+     WHERE m.user_id = ? ORDER BY w.created_at`,
   ).bind(userId).all<WorkspaceRow>().then((r) => r.results);
 
 export const workspaceFor = (env: Env, userId: string, workspaceId: string) =>
-  env.DB.prepare(`SELECT w.id, w.name, m.role, w.clerk_organization_id AS clerkOrganizationId
-    FROM workspaces w JOIN members m ON m.workspace_id = w.id JOIN users u ON u.id = m.user_id
-    WHERE m.user_id = ? AND w.id = ? AND w.clerk_organization_id IS NOT NULL AND u.clerk_user_id IS NOT NULL`)
+  env.DB.prepare(`SELECT w.id, w.name, m.role
+    FROM workspaces w JOIN members m ON m.workspace_id = w.id
+    WHERE m.user_id = ? AND w.id = ?`)
     .bind(userId, workspaceId).first<WorkspaceRow>();
 
 /** File cards for an already-authorized workspace, newest first. */
@@ -32,20 +32,19 @@ const FILE_COLS = `f.id, f.workspace_id, f.name, f.library_id, f.created_at, f.u
 /** Returns the file only if the user is a member of its workspace. */
 export const fileFor = (env: Env, userId: string, fileId: string) =>
   env.DB.prepare(`SELECT ${FILE_COLS} FROM files f JOIN workspaces w ON w.id = f.workspace_id
-    JOIN members m ON m.workspace_id = f.workspace_id AND m.user_id = ? JOIN users u ON u.id = m.user_id
-    WHERE f.id = ? AND w.clerk_organization_id IS NOT NULL AND u.clerk_user_id IS NOT NULL`)
+    JOIN members m ON m.workspace_id = f.workspace_id AND m.user_id = ?
+    WHERE f.id = ?`)
     .bind(userId, fileId).first<FileRow>();
 
 export const filesFor = (env: Env, userId: string) =>
   env.DB.prepare(`SELECT ${FILE_COLS} FROM files f JOIN workspaces w ON w.id = f.workspace_id
-    JOIN members m ON m.workspace_id = f.workspace_id AND m.user_id = ? JOIN users u ON u.id = m.user_id
-    WHERE w.clerk_organization_id IS NOT NULL AND u.clerk_user_id IS NOT NULL ORDER BY f.updated_at DESC`)
+    JOIN members m ON m.workspace_id = f.workspace_id AND m.user_id = ? ORDER BY f.updated_at DESC`)
     .bind(userId).all<FileRow>().then((r) => r.results);
 
 /** A file shared by link, with its workspace's name for the viewer's header. */
 export const sharedFile = (env: Env, token: string) =>
   env.DB.prepare(`SELECT f.id, f.name, w.name AS workspace FROM files f JOIN workspaces w ON w.id = f.workspace_id
-    WHERE f.share_token = ? AND w.clerk_organization_id IS NOT NULL`)
+    WHERE f.share_token = ?`)
     .bind(token).first<{ id: string; name: string; workspace: string }>();
 
 /** 256 random bits, base64url: unguessable, and short enough to paste. */

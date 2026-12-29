@@ -1,37 +1,30 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Actor, Presence, ServerMsg } from "../shared/types";
+import { PRESENCE_SILENT_MS } from "../shared/presence";
 import { ViewerAccess } from "./viewer-access";
 
 vi.mock("cloudflare:workers", () => ({ DurableObject: class {} }));
 import { FileRoom } from "./room";
 
-const issuer = "https://clerk.sharpner.example";
-const previousIssuer = "https://sharpner-test.clerk.accounts.dev";
-const publishableKey = `pk_live_${btoa("clerk.sharpner.example$")}`;
 const member: Actor = { id: "local-member", name: "Member", avatar: null };
 const token = "A".repeat(43);
-type Lease = {
-  cid: string; fileId: string; origin: string; actor: Actor; presence: Presence;
-  sessionExpiresAt: number; sessionIssuer?: string; sessionId?: string; shareToken?: string;
+type Attachment = {
+  cid: string; fileId: string; origin: string; actor: Actor; presence: Presence; seenAt: number; activeAt: number;
+  shareToken?: string;
 };
 
-beforeEach(() => {
-  vi.useFakeTimers();
-  vi.setSystemTime(new Date("2026-10-30T08:00:00Z"));
-  vi.stubGlobal("WebSocket", { OPEN: 1 });
-});
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+beforeEach(() => vi.stubGlobal("WebSocket", { OPEN: 1 }));
+afterEach(() => vi.unstubAllGlobals());
 
-function socket(patch: Partial<Lease> = {}) {
-  let attachment: Lease = {
+function socket(patch: Partial<Attachment> = {}) {
+  let attachment: Attachment = {
     cid: "member", fileId: "file", origin: "https://sharpner.example", actor: member,
-    presence: { pageId: null, selection: [], cursor: null },
-    sessionExpiresAt: Date.now() + 60_000, sessionIssuer: issuer, sessionId: "session-member", ...patch,
+    presence: { pageId: null, selection: [], cursor: null }, seenAt: Date.now(), activeAt: Date.now(), ...patch,
   };
   const ws = {
     readyState: 1,
     deserializeAttachment: () => attachment,
-    serializeAttachment: vi.fn((next: Lease) => { attachment = next; }),
+    serializeAttachment: vi.fn((next: Attachment) => { attachment = next; }),
     send: vi.fn(),
     close: vi.fn(),
   };
@@ -48,7 +41,7 @@ function fixture(...sockets: ReturnType<typeof socket>[]) {
   const acceptWebSocket = vi.fn((ws: ReturnType<typeof socket>) => sockets.push(ws));
   Object.assign(room, {
     ctx: { getWebSockets: () => sockets, acceptWebSocket },
-    env: { CLERK_PUBLISHABLE_KEY: publishableKey, DB: { prepare: () => ({ bind: () => ({ first: lookup }) }) } },
+    env: { DB: { prepare: () => ({ bind: () => ({ first: lookup }) }) } },
     viewerAccess: new ViewerAccess(),
     apply, node,
     libraryInfo: vi.fn(async () => null),
@@ -58,37 +51,7 @@ function fixture(...sockets: ReturnType<typeof socket>[]) {
   return { room, lookup, apply, node, acceptWebSocket, broadcast };
 }
 
-describe("FileRoom member session issuer", () => {
-  it("renews only the authenticated member's matching session and keeps it live past the old expiry", () => {
-    const ws = socket();
-    const { room, broadcast } = fixture(ws);
-    vi.advanceTimersByTime(45_000);
-    const expiresAt = Date.now() + 60_000;
-    expect(room.renewSession("file", "member", member.id, "session-member", expiresAt)).toEqual({ expiresAt });
-    vi.advanceTimersByTime(30_000);
-    broadcast({ type: "sync", nodes: [], by: null });
-    expect(ws.send).toHaveBeenCalledTimes(1);
-    expect(ws.close).not.toHaveBeenCalled();
-    expect(ws.deserializeAttachment().sessionExpiresAt).toBe(expiresAt);
-  });
-
-  it.each([
-    { actorId: "other" }, { fileId: "other" }, { cid: "other" }, { sessionId: "other-session" },
-    { sessionIssuer: previousIssuer }, { shareToken: token }, { sessionId: undefined },
-  ])("does not renew a different, legacy or anonymous socket: %j", (patch) => {
-    const ws = socket(patch);
-    const { room } = fixture(ws);
-    expect(room.renewSession("file", "member", patch.actorId ?? member.id, "session-member", Date.now() + 120_000)).toBeNull();
-    expect(ws.deserializeAttachment().sessionExpiresAt).toBe(Date.now() + 60_000);
-  });
-
-  it.each([-1, Number.NaN, Number.POSITIVE_INFINITY])("never grants a lease from invalid expiry %s", (expiresAt) => {
-    const ws = socket();
-    const { room } = fixture(ws);
-    expect(room.renewSession("file", "member", member.id, "session-member", expiresAt)).toBeNull();
-    expect(ws.serializeAttachment).not.toHaveBeenCalled();
-  });
-
+describe("FileRoom member sockets", () => {
   it("does not allow presence payloads to impersonate another member in the avatar stack", async () => {
     const ws = socket();
     const { room } = fixture(ws);
@@ -100,28 +63,44 @@ describe("FileRoom member session issuer", () => {
     expect(room.peers()[0]!.cursor).toBeNull();
   });
 
-  it("stamps the configured issuer at upgrade, ignoring a forged request header", async () => {
-    const server = socket();
-    const { room, acceptWebSocket } = fixture();
+  it("drops a browser that went silent, so agents and peers no longer see it", () => {
+    const gone = socket({ cid: "laptop", seenAt: Date.now() - PRESENCE_SILENT_MS }), here = socket({ cid: "desktop" });
+    const { room } = fixture(gone, here);
+    expect(room.peers().map((p) => p.cid)).toEqual(["desktop"]);
+    expect(gone.close).toHaveBeenCalled();
+    expect(here.send).toHaveBeenCalledWith(JSON.stringify({ type: "peer.leave", cid: "laptop" }));
+  });
+
+  it("lists the browser used last first, and a repeated presence is no use", async () => {
+    const laptop = socket({ cid: "laptop", activeAt: 1, seenAt: Date.now() - 1000 }), desktop = socket({ cid: "desktop", activeAt: 2 });
+    const { room } = fixture(laptop, desktop);
+    const say = (presence: Presence) => room.webSocketMessage(laptop as unknown as WebSocket, JSON.stringify({ type: "presence", presence }));
+    const before = laptop.deserializeAttachment().seenAt;
+    await say({ pageId: null, selection: [], cursor: null });
+    expect(laptop.deserializeAttachment().seenAt).toBeGreaterThan(before);
+    expect(desktop.send).not.toHaveBeenCalled();
+    expect(room.peers().map((p) => p.cid)).toEqual(["desktop", "laptop"]);
+    await say({ pageId: null, selection: ["frame"], cursor: null });
+    expect(desktop.send).toHaveBeenCalled();
+    expect(room.peers().map((p) => p.cid)).toEqual(["laptop", "desktop"]);
+  });
+
+  it("opens a member's socket with the file, and announces it to the others", async () => {
+    const server = socket(), other = socket({ cid: "other" });
+    const { room, acceptWebSocket } = fixture(other);
     vi.stubGlobal("WebSocketPair", class { 0 = {}; 1 = server; });
     // Node's Response does not implement Workers' 101 + webSocket response extension.
     vi.stubGlobal("Response", class { constructor(_body: unknown, readonly init: { status: number }) {} });
     await room.fetch(new Request("https://sharpner.example/ws", { headers: {
-      upgrade: "websocket", "x-file": "file", "x-origin": "https://sharpner.example",
-      "x-actor": JSON.stringify(member), "x-session-expiry": String(Date.now() + 60_000),
-      "x-session-issuer": "https://forged.example",
-      "x-session-id": "session-member",
-      "x-session-principal": JSON.stringify({ clerkUserId: "clerk-member", sessionId: "session-member", organizationId: "clerk-workspace" }),
+      upgrade: "websocket", "x-file": "file", "x-origin": "https://sharpner.example", "x-actor": JSON.stringify(member),
     } }));
     expect(acceptWebSocket).toHaveBeenCalledWith(server);
-    expect(server.deserializeAttachment().sessionIssuer).toBe(issuer);
-    expect(JSON.parse(server.send.mock.calls[0]![0]).type).toBe("init");
-    expect(JSON.parse(server.send.mock.calls[0]![0]).principal).toEqual({ clerkUserId: "clerk-member", sessionId: "session-member", organizationId: "clerk-workspace" });
-    expect(server.deserializeAttachment().actor.id).toBe("local-member");
-    expect(server.close).not.toHaveBeenCalled();
+    expect(server.deserializeAttachment()).toMatchObject({ fileId: "file", actor: member });
+    expect(JSON.parse(server.send.mock.calls[0]![0])).toMatchObject({ type: "init", peers: [{ cid: "other" }] });
+    expect(JSON.parse(other.send.mock.calls[0]![0])).toMatchObject({ type: "peer", peer: { id: member.id } });
   });
 
-  it("keeps current-instance members eligible to read and appear as peers", async () => {
+  it("lets members read sources and appear as peers", async () => {
     const ws = socket();
     const { room } = fixture(ws);
     await room.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "source", ids: ["node"] }));
@@ -141,46 +120,18 @@ describe("FileRoom member session issuer", () => {
     expect(ws.close).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, previousIssuer])("rejects a hibernated member lease with issuer %s before reading or writing", async (sessionIssuer) => {
-    const ws = socket({ sessionIssuer });
-    const { room, apply, node, lookup } = fixture(ws);
-    await room.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "source", ids: ["private-node"] }));
-    await room.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "ops", ops: [] }));
-    expect(ws.close).toHaveBeenCalledWith(4001, expect.stringContaining("configuration changed"));
-    expect(ws.send).not.toHaveBeenCalled();
-    expect(apply).not.toHaveBeenCalled();
-    expect(node).not.toHaveBeenCalled();
-    expect(lookup).not.toHaveBeenCalled();
-  });
-
-  it("excludes old-instance and legacy members from outbound messages and peer listings", () => {
-    const old = socket({ cid: "old", sessionIssuer: previousIssuer });
-    const legacy = socket({ cid: "legacy", sessionIssuer: undefined });
-    const current = socket();
-    const { room, broadcast } = fixture(old, legacy, current);
+  it("leaves closing sockets out of messages and peers", () => {
+    const closing = socket({ cid: "closing" }), current = socket();
+    closing.close();
+    const { room, broadcast } = fixture(closing, current);
     broadcast({ type: "sync", nodeDels: ["node"], by: member });
-    expect(old.send).not.toHaveBeenCalled();
-    expect(legacy.send).not.toHaveBeenCalled();
+    expect(closing.send).not.toHaveBeenCalled();
     expect(current.send).toHaveBeenCalledTimes(1);
-    expect(old.close).toHaveBeenCalledWith(4001, expect.any(String));
-    expect(legacy.close).toHaveBeenCalledWith(4001, expect.any(String));
-
-    // A fresh hibernation snapshot must also be filtered before any broadcast happened.
-    const peerOnly = fixture(socket({ cid: "old", sessionIssuer: previousIssuer }), socket({ cid: "legacy", sessionIssuer: undefined }), current);
-    expect(peerOnly.room.peers().map((peer) => peer.cid)).toEqual(["member"]);
+    expect(room.peers().map((peer) => peer.cid)).toEqual(["member"]);
   });
 
-  it("still rejects expired current-instance members", () => {
-    const expired = socket({ sessionExpiresAt: Date.now() });
-    const { room, broadcast } = fixture(expired);
-    broadcast({ type: "sync", nodes: [], by: null });
-    expect(expired.send).not.toHaveBeenCalled();
-    expect(expired.close).toHaveBeenCalledWith(4001, expect.stringContaining("expired"));
-    expect(room.peers()).toEqual([]);
-  });
-
-  it("preserves anonymous viewers without an issuer, including source reads and member privacy", async () => {
-    const viewer = socket({ cid: "viewer", shareToken: token, sessionIssuer: undefined });
+  it("lets link viewers read sources without seeing members", async () => {
+    const viewer = socket({ cid: "viewer", shareToken: token });
     const { room, broadcast } = fixture(viewer);
     await room.webSocketMessage(viewer as unknown as WebSocket, JSON.stringify({ type: "source", ids: ["node"] }));
     expect(JSON.parse(viewer.send.mock.calls[0]![0]).type).toBe("source");

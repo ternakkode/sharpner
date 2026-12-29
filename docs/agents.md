@@ -1,78 +1,30 @@
 # Connecting an agent
 
-Agents use Sharpner's remote MCP endpoint to create files, arrange sections,
+Agents use Sharpner's MCP endpoint to create files, arrange sections,
 write HTML, define tokens and components, and inspect rendered screenshots.
 Open **Connect an agent → Agent** in the workspace and copy the setup prompt
-into your coding agent. It identifies its own MCP host, configures the server,
-guides you through browser sign-in, and verifies access with `get_app_state`.
-The deployment serves a public [agent setup guide](../public/agent-setup.md) at
-`/agent-setup.md`; it reads public connection details from `/auth/config`, so
-self-hosted instances do not need a hard-coded client ID in the guide.
+into your coding agent. It identifies its own MCP host, configures the server
+and checks it with `get_app_state`. The app serves an
+[agent setup guide](../public/agent-setup.md) at `/agent-setup.md`.
 
-The guide prefers compatible native OAuth and offers an `mcp-remote` stdio
-bridge for clients that can launch local MCP servers. Clients with neither
-capability still need a compatible OAuth registration. **Manual setup** keeps
-the endpoint and client-specific instructions available.
-
-For manual Claude Code setup, copy the command from **Connect an agent →
-Manual setup → Claude Code commands**. When a public client is configured,
-the command includes its registered client ID and callback port:
+For Claude Code, the whole setup is one command. **Manual setup** in the same
+dialog has it with the right address, and a JSON snippet for other clients:
 
 ```sh
-claude mcp add --transport http --client-id <public-client-id> --callback-port 54765 sharpner https://<your-domain>/mcp
+claude mcp add --transport http sharpner http://localhost:5199/mcp
 ```
 
-The add command saves the connection; it does not sign you in. Authenticate it
-separately from the same project directory:
+An agent needs no credentials and acts as the built-in member, with full access to
+every file. `worker/guard.ts` refuses an address that is not in `ALLOWED_HOSTS`.
+
+For an agent on another machine, forward the port there and use the same command:
 
 ```sh
-claude mcp login sharpner
+ssh -L 5199:127.0.0.1:5199 <server>
 ```
 
-Alternatively, open or restart Claude Code, run `/mcp`, select **sharpner**, and
-choose **Authenticate**. Complete Clerk's browser sign-in and approve access.
-Claude Code receives the result on the registered local callback and stores the
-credentials for later sessions. If Sharpner is already registered, skip the add
-command and retry authentication directly.
-
-Without `--client-id`, Claude Code sends its own client metadata URL,
-`https://claude.ai/oauth/claude-code-client-metadata`, as its client ID. That
-works only when the deployment approved the URL in Clerk; sharpner.app does.
-Otherwise Clerk's sign-in page shows `invalid_client`: "The Client ID Metadata
-Document could not be resolved." To recover, run `claude mcp remove sharpner`,
-add the server with the command above, and authenticate again. If the server
-exists in more than one scope, `remove` needs `-s local`, `-s project`, or
-`-s user`. Local scope belongs to one project directory, so run it there.
-
-For SSH or headless terminals, use `claude mcp login sharpner --no-browser` and
-follow its authorization URL and callback prompts. See [Claude Code's MCP
-authentication guide](https://code.claude.com/docs/en/mcp#authenticate-from-the-command-line).
-
-The client ID and callback port are public configuration; no client secret or
-bearer header is needed.
-
-There is no Sharpner OAuth callback or token broker. Clerk handles authorization,
-PKCE, and token refresh. Native clients can use a compatible registered public
-client or a CIMD metadata URL approved in Clerk; the JSON connection snippet
-alone does not register a client. Automatic client registration is disabled.
-The local bridge uses the existing public client with its fixed loopback port
-and `/callback` path.
-
-Discovery endpoints:
-
-| Path | Purpose |
-| --- | --- |
-| `/.well-known/oauth-protected-resource/mcp` | Canonical MCP resource metadata, referenced by the unauthenticated `/mcp` response's `WWW-Authenticate` challenge |
-| `/.well-known/oauth-protected-resource` | Alias for the same resource metadata |
-| `/.well-known/oauth-authorization-server` | Compatibility discovery forwarded from the configured Clerk issuer |
-
-OAuth scopes (`openid`, `profile`, `email`, and optional `offline_access`) describe identity and refresh access. They are separate from design-tool permissions: Sharpner gives authenticated OAuth agents a fixed read/write ceiling, restricted to their member's current workspaces. OAuth does not bypass membership checks or add administrative permissions.
-
-Agent keys are an optional fallback, hidden by default. Enable the API Keys feature in Clerk separately, then set `CLERK_API_KEYS_ENABLED=1` to show **Connect an agent → Use an agent key instead**. It creates Clerk-managed, user-scoped keys with `sharpner:read` and `sharpner:write` permissions and a 90-day lifetime. Keys are shown once and can be revoked there. Read-only keys cannot mutate designs; organization-scoped keys are rejected because an agent must act as a member. To use a key:
-
-```sh
-claude mcp add --transport http sharpner https://<your-domain>/mcp --header "Authorization: Bearer <agent-key>"
-```
+When several people use the app, `get_app_state` shows the file that was opened last,
+by anyone. Name the file when you ask your agent for a change.
 
 | Tool | Purpose |
 | --- | --- |
@@ -98,7 +50,7 @@ claude mcp add --transport http sharpner https://<your-domain>/mcp --header "Aut
 | `update_nodes` | Update up to 50 nodes or sections: size, source, order, page, and grouping. `approved` approves frames when the member asks, or withdraws approval with `false` |
 | `edit_node_source` | Ordered find/replace edits, with unique matches unless `all` is set |
 | `delete_nodes` | Delete nodes; deleting a section also deletes its contents |
-| `upload_image` | Upload from a URL or base64 and return a permanent URL |
+| `upload_image` | Upload from a URL or base64 and return a permanent path |
 | `report_friction` | Complaint box: report friction in Sharpner's own tools, or add to a known issue with `sameAs` |
 | `list_friction` | The biggest known agent-experience flaws, weighted by severity across reports; `issueId` reads one issue |
 | `screenshot_nodes` | Render up to four frames, components, or token sheets; requires Browser Rendering |
@@ -158,8 +110,8 @@ canvas to leave a comment.
 The comments button beside Share opens threads across the file, with
 separate open/resolved lists. Pins follow their designs through layout and page
 changes. Deleting a design leaves its feedback at its last position; deleting a
-page removes its threads. Comments and active-member identities are private to
-workspace members and are excluded from public view links.
+page removes its threads. Comments and active-member identities are excluded
+from view links.
 
 When the member asks to "fix the comments":
 
@@ -178,37 +130,6 @@ When the member asks to "fix the comments":
 Comments do not automatically start agent work. A member must ask the agent to
 address them. Agent replies and resolutions retain their agent attribution;
 resolving feedback preserves the conversation and does not itself edit a design.
-Reading requires `sharpner:read`; posting, replying, and resolving require
-`sharpner:write`, always within the member's current workspace access.
-
-## Configure OAuth for your deployment
-
-Register a public OAuth client in Clerk with PKCE. For callback port `54765`,
-register both `http://localhost:54765/callback` and
-`http://127.0.0.1:54765/callback`. Set `CLERK_MCP_CLIENT_ID` and
-`CLERK_MCP_CALLBACK_PORT` in local `.dev.vars` or production Wrangler `vars`.
-These are public configuration; the client needs no secret.
-
-The registered client must allow every scope Sharpner requests: `openid`,
-`profile`, `email`, and `offline_access`. Setting instance-wide default scopes
-does not grant those scopes to an existing client. A missing client scope
-causes an `invalid_scope` callback error; correct the allowed scopes in Clerk,
-then start authentication again.
-
-Publish Clerk's OAuth server. Other agents need their own registered public
-client or an approved Client ID Metadata Document (CIMD). Use pre-registered
-clients only and approve CIMD metadata URLs in the Clerk Dashboard. Dynamic
-client registration is disabled.
-
-Claude Code added without `--client-id` uses the CIMD URL
-`https://claude.ai/oauth/claude-code-client-metadata`. To let that command
-work, open **OAuth applications → Add application → Pre-register CIMD client**,
-choose **Claude Code**, and keep `openid`, `profile`, `email`, and
-`offline_access`. Keep **Client admission** on a pre-registered option. Clerk
-fetches the document from claude.ai when you pre-register it; if the client's
-metadata status shows Error, select **Refresh metadata**. CIMD clients always
-see Clerk's consent screen. The sharpner.app deployment pre-registers Claude
-Code this way.
 
 ## Agent experience feedback
 
@@ -216,15 +137,13 @@ Agents file friction in Sharpner's own tools with `report_friction`: confusing
 results, missing capabilities, output too large to use, or workarounds they had
 to invent. A report that repeats a known issue passes its id as `sameAs`, so
 `list_friction` ranks issues by the summed weight of their reports (blocker 5,
-major 3, minor 1) instead of collecting duplicates. Read-only connections can
-report too; reporting changes no designs.
+major 3, minor 1) instead of collecting duplicates. Reporting
+changes no designs.
 
-Reports about a file are visible to members of its workspace; reports without
-a file are visible only to their reporter. Deleting a workspace deletes its
-reports. To review every report across workspaces, query D1 directly:
+To review every report, query D1 directly:
 
 ```sh
-wrangler d1 execute sharpner --remote --command "
+pnpm exec wrangler d1 execute sharpner --local --command "
   SELECT coalesce(same_as, id) AS issue, MAX(summary) FILTER (WHERE same_as IS NULL) AS summary,
     COUNT(*) AS reports, SUM(CASE severity WHEN 'blocker' THEN 5 WHEN 'major' THEN 3 ELSE 1 END) AS weight
   FROM agent_friction GROUP BY issue ORDER BY weight DESC LIMIT 20"

@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  authenticate: vi.fn(), fileFor: vi.fn(), sharedFile: vi.fn(), roomFetch: vi.fn(), revokeViewers: vi.fn(), run: vi.fn(), first: vi.fn(),
+  fileFor: vi.fn(), sharedFile: vi.fn(), roomFetch: vi.fn(), revokeViewers: vi.fn(), run: vi.fn(), first: vi.fn(),
 }));
-vi.mock("./auth", async (original) => ({ ...await original<typeof import("./auth")>(), authenticate: mocks.authenticate }));
+vi.mock("./member", () => ({ MEMBER: { id: "alice", login: "alice", name: "Alice", avatar_url: null } }));
 vi.mock("./data", async (original) => ({
   ...await original<typeof import("./data")>(),
   fileFor: mocks.fileFor, sharedFile: mocks.sharedFile,
@@ -17,14 +17,13 @@ import app from "./index";
 import { newShareToken } from "./data";
 
 const token = "A".repeat(43);
-const user = { id: "local_author", login: "alice", name: "Alice", avatar_url: null };
+const user = { id: "alice", login: "alice", name: "Alice", avatar_url: null };
 const file = { id: "file_design", workspace_id: "ws", name: "Screens", library_id: null, created_at: 1, updated_at: 1 };
-const env = { DB: { prepare: () => ({ bind: () => ({ run: mocks.run, first: mocks.first }) }) } } as unknown as Env;
+const env = { ALLOWED_HOSTS: "sharpner.example", DB: { prepare: () => ({ bind: () => ({ run: mocks.run, first: mocks.first }) }) } } as unknown as Env;
 const upgrade = { headers: { upgrade: "websocket", origin: "https://sharpner.example" } };
 
 beforeEach(() => {
   vi.resetAllMocks();
-  mocks.authenticate.mockResolvedValue({ user, workspaces: [], organizationId: null, method: "session", scopes: [], clerkUserId: "user_clerk", sessionExpiresAt: Date.now() + 60_000 });
   mocks.fileFor.mockResolvedValue(file);
   mocks.sharedFile.mockResolvedValue({ id: file.id, name: file.name, workspace: "Design" });
   mocks.roomFetch.mockResolvedValue(new Response(null, { status: 204 }));
@@ -37,11 +36,10 @@ describe("view links", () => {
     expect(a).not.toBe(b);
   });
 
-  it("opens a shared file without a session and reveals only names", async () => {
+  it("opens a shared file and reveals only names", async () => {
     const response = await app.request(`https://sharpner.example/api/shared/${token}`, {}, env);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ file: { id: file.id, name: file.name }, workspace: { name: "Design" } });
-    expect(mocks.authenticate).not.toHaveBeenCalled();
   });
 
   it("rejects malformed and unshared tokens", async () => {
@@ -52,14 +50,11 @@ describe("view links", () => {
   });
 
   it("connects viewers as anonymous link viewers, ignoring a forged actor", async () => {
-    await app.request(`https://sharpner.example/api/shared/${token}/ws`, { headers: { ...upgrade.headers, "x-actor": JSON.stringify({ id: "local_author" }), "x-session-id": "forged", "x-session-principal": "forged" } }, env);
+    await app.request(`https://sharpner.example/api/shared/${token}/ws`, { headers: { ...upgrade.headers, "x-actor": JSON.stringify({ id: "local_author" }) } }, env);
     const forwarded = mocks.roomFetch.mock.calls[0]![0] as Request;
     expect(forwarded.headers.get("x-share-token")).toBe(token);
     expect(forwarded.headers.get("x-actor")).toBeNull();
-    expect(forwarded.headers.get("x-session-id")).toBeNull();
-    expect(forwarded.headers.get("x-session-principal")).toBeNull();
     expect(forwarded.headers.get("x-file")).toBe(file.id);
-    expect(Number(forwarded.headers.get("x-session-expiry"))).toBeGreaterThan(Date.now());
   });
 
   it("refuses viewer sockets from other sites", async () => {
@@ -69,7 +64,7 @@ describe("view links", () => {
   });
 
   it("never lets a member socket downgrade into a forged viewer token", async () => {
-    await app.request(`https://sharpner.example/api/files/${file.id}/ws`, { headers: { ...upgrade.headers, authorization: "Bearer s", "x-share-token": token } }, env);
+    await app.request(`https://sharpner.example/api/files/${file.id}/ws`, { headers: { ...upgrade.headers, "x-share-token": token } }, env);
     const forwarded = mocks.roomFetch.mock.calls[0]![0] as Request;
     expect(forwarded.headers.get("x-share-token")).toBeNull();
     expect(JSON.parse(forwarded.headers.get("x-actor")!).id).toBe(user.id);

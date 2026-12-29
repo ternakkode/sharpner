@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import { IconCheck as Check, IconChevronDown as ChevronDown, IconFileText as FileText, IconLayoutGrid, IconLink as Link2, IconPencil as Pencil, IconSparkles, IconComponents, IconKeyboard, IconMessageCircle, IconPlayerPlay, IconEye, IconEyeOff, IconSearch } from "@tabler/icons-react";
-import { useAuth, useClerk } from "@clerk/react";
-import { api, HttpError, type FileInfo, type User } from "./api";
-import { samePrincipal } from "../shared/session-principal";
+import { api, HttpError, type FileInfo, type User, type Workspace } from "./api";
 import { Avatar } from "./Avatar";
 import { CommentsPanel } from "./Comments";
 import { ApprovalButton, DesignDates } from "./Approval";
@@ -30,12 +28,10 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDesktop, useMediaQuery } from "@/hooks/use-media-query";
 import { cn } from "@/lib/utils";
-import { claimFileStartup, type FileMeta } from "./file-startup";
 import { Kbd } from "@/components/ui/kbd";
 import { AvatarStack } from "@/components/ui/avatar-stack";
 
-export { prepareFileStartup, cancelFileStartup } from "./file-startup";
-
+type FileMeta = { user: User; file: FileInfo; workspace: Workspace; files: { id: string; name: string }[]; shareToken: string | null };
 type SharedMeta = { file: { id: string; name: string }; workspace: { name: string } };
 
 const shareUrl = (token: string, view: CanvasLocation) => `${location.origin}${canvasLocationUrl(new URL(`/s/${token}`, location.origin), view)}`;
@@ -52,7 +48,7 @@ export function SharedEditor({ token }: { token: string }) {
       setMeta({
         user: { id: "link-viewer", login: "", name: "Viewer", avatar_url: null },
         file: { id: data.file.id, name: data.file.name, workspace_id: "", library_id: null },
-        workspace: { id: "", clerkOrganizationId: "", name: data.workspace.name, role: "member" },
+        workspace: { id: "", name: data.workspace.name, role: "member" },
         files: [], shareToken: null,
       });
       active = new Room(data.file.id, token);
@@ -66,8 +62,6 @@ export function SharedEditor({ token }: { token: string }) {
 }
 
 export function Editor({ fileId }: { fileId: string }) {
-  const { userId, sessionId, orgId } = useAuth();
-  const clerk = useClerk();
   const [meta, setMeta] = useState<FileMeta | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [room, setRoom] = useState<Room | null>(null);
@@ -76,53 +70,26 @@ export function Editor({ fileId }: { fileId: string }) {
     let cancelled = false;
     const controller = new AbortController();
     setMeta(null); setRoom(null); setError(null);
-    // Metadata and the socket each authorize access; neither needs to wait for the other.
-    let active: Room | null = null;
+    // The details and the live connection load side by side; the editor shows once both are here.
+    const active = new Room(fileId);
     let unsubscribe: (() => void) | undefined;
-    const identity = userId && sessionId ? { clerkUserId: userId, sessionId, organizationId: orgId ?? null } : null;
-    const startup = identity ? claimFileStartup(fileId, identity) : null;
-    void (async () => {
-      const opened = await startup?.ready;
-      if (cancelled) return;
-      if (opened) { active = opened.room; return opened.meta; }
-      active = new Room(fileId);
-      return api<FileMeta>(`/files/${fileId}`, { signal: controller.signal });
-    })().then(async (data) => {
-      if (!data) return;
-      if (cancelled) return;
-      if (orgId !== data.workspace.clerkOrganizationId) {
-        active?.close();
-        await clerk.setActive({ organization: data.workspace.clerkOrganizationId });
-        return;
-      }
+    api<FileMeta>(`/files/${fileId}`, { signal: controller.signal }).then((data) => {
       if (cancelled) return;
       const expose = () => {
-        if (cancelled || !active) return;
-        if (active.status === "denied" || active.status === "gone") {
-          unsubscribe?.(); setError("You no longer have access to this file."); return;
-        }
-        // A legacy metadata response cannot establish whether the socket will carry identity.
-        // Keep listening until init arrives before deciding whether legacy fallback applies.
+        if (active.status === "gone") { unsubscribe?.(); setError("It may have been deleted."); return; }
         if (active.status !== "open") return;
-        // During a rolling deployment an old server can only use the original SDK-backed path.
-        // Any identity-bearing response must match all three identities before rendering.
-        if (data.principal || active.principal) {
-          if (!identity || !samePrincipal(identity, data.principal) || !active.bindIdentity(identity)) {
-            unsubscribe?.(); active.close(); setError("Your session changed. Reload this file to continue."); return;
-          }
-        }
         unsubscribe?.(); setMeta(data); setRoom(active);
       };
-      unsubscribe = active!.subscribe(expose);
+      unsubscribe = active.subscribe(expose);
       expose();
     }).catch((e: Error) => {
-      active?.close();
+      active.close();
       if (cancelled || e.name === "AbortError") return;
       // The server's "not found" is terse; say what it means for the member.
       setError(e instanceof HttpError && e.status === 404 ? "It may have been deleted, or the link is incomplete." : e.message);
     });
-    return () => { cancelled = true; controller.abort(); unsubscribe?.(); startup?.dispose(); active?.close(); };
-  }, [fileId, userId, sessionId, orgId, clerk]);
+    return () => { cancelled = true; controller.abort(); unsubscribe?.(); active.close(); };
+  }, [fileId]);
 
   if (error) return <Notice title="This file couldn’t open" message={error} action={<Button asChild size="lg"><Link href="/">Back to files</Link></Button>} />;
   if (!room || !meta) return <EditorLoading label="Opening file…" />;
@@ -248,9 +215,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
   useEffect(() => room.setPresence({ selection: liveSelection }), [liveSelection.join(",")]);
 
   if (room.status === "gone") return <Notice title="This file was deleted" message="Someone in the workspace removed it." action={<Button asChild size="lg"><Link href="/">Back to files</Link></Button>} />;
-  if (room.status === "denied") return readOnly
-    ? <Notice title="This link isn’t shared anymore" message="Ask someone in the workspace for a new link." action={<Button asChild size="lg"><a href="/">Open Sharpner</a></Button>} />
-    : <Notice title="No access" message="You no longer have access to this file." action={<Button asChild size="lg"><Link href="/">Back to files</Link></Button>} />;
+  if (room.status === "denied") return <Notice title="This link isn’t shared anymore" message="Ask someone in the workspace for a new link." action={<Button asChild size="lg"><a href="/">Open Sharpner</a></Button>} />;
 
   const renameFile = async () => {
     const name = await askText({ title: "Rename file", label: "File name", initial: file.name, confirm: "Rename" });
@@ -327,7 +292,7 @@ function EditorInner({ room, meta, user, onChange, onShare, readOnly = false }: 
         <nav aria-label="File and pages" className="dock-bar">
           {readOnly
             ? <a href="/" aria-label="Sharpner" className="mark-tile dock-mark"><img src="/mark.svg" width={18} height={18} alt="" className="mark" /></a>
-            : <Link href={`/?workspace=${workspace.id}`} aria-label="All files" className="mark-tile dock-mark"><img src="/mark.svg" width={18} height={18} alt="" className="mark" /></Link>}
+            : <Link href="/" aria-label="All files" className="mark-tile dock-mark"><img src="/mark.svg" width={18} height={18} alt="" className="mark" /></Link>}
           <DropdownMenu open={open === "file"} onOpenChange={toggle("file")}>
             <DropdownMenuTrigger asChild>
               <Button ref={fileTrigger} variant="ghost" size="lg" className="dock-button dock-file-button" aria-label={`File menu for ${file.name}`} title={`${file.name} · ${status}`}>
@@ -606,7 +571,7 @@ function ShareLink({ fileId, token, view, onChange }: { fileId: string; token: s
   };
   return (
     <section className="share" aria-label="Link sharing">
-      <p className="m-0 text-xs leading-relaxed text-muted-foreground">{token ? "Anyone with this link can view this file." : "Create a link to let anyone view this file."}</p>
+      <p className="m-0 text-xs leading-relaxed text-muted-foreground">{token ? "This is a view-only link to this file." : "Create a view-only link to this file."} It is not a lock: whoever can open it can also open and change all your files.</p>
       {token ? (
         <>
           <Input className="share-url" readOnly value={shareUrl(token, view)} aria-label="Share link" onFocus={(e) => e.currentTarget.select()} />

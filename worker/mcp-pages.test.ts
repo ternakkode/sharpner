@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { componentTag, emptyBrand, type CanvasNode, type Op, type Page } from "../shared/types";
 
-const mocks = vi.hoisted(() => ({ authenticate: vi.fn(), fileFor: vi.fn(), apply: vi.fn(), outline: vi.fn(), instances: vi.fn(), dependents: vi.fn(), brand: vi.fn(), catalog: vi.fn(), library: vi.fn() }));
-vi.mock("./auth", async (original) => ({ ...await original<typeof import("./auth")>(), authenticate: mocks.authenticate }));
+const mocks = vi.hoisted(() => ({ fileFor: vi.fn(), apply: vi.fn(), outline: vi.fn(), instances: vi.fn(), dependents: vi.fn(), brand: vi.fn(), catalog: vi.fn(), library: vi.fn() }));
+vi.mock("./member", () => ({ MEMBER: { id: "alice", login: "alice", name: "Alice", avatar_url: null } }));
 vi.mock("./data", async (original) => ({ ...await original<typeof import("./data")>(), fileFor: mocks.fileFor,
   room: (_env: Env, id: string) => {
     const outline = async () => (await mocks.outline(id)) as (Page & { nodes: CanvasNode[] })[];
@@ -19,7 +19,6 @@ vi.mock("./data", async (original) => ({ ...await original<typeof import("./data
 }));
 import { mcp } from "./mcp";
 
-const user = { id: "alice", login: "alice", name: "Alice", avatar_url: null };
 const node = (id: string, patch: Partial<CanvasNode> = {}): CanvasNode => ({
   id, pageId: "ds", parentId: null, kind: "frame", name: id, x: 0, y: 0,
   width: 400, height: 600, measuredHeight: null, src: null, thumbLo: null, thumbHi: null, rev: 1, ...patch,
@@ -48,7 +47,6 @@ const applied = () => mocks.apply.mock.calls.flatMap((args) => args[2] as Op[]);
 
 beforeEach(() => {
   vi.resetAllMocks();
-  mocks.authenticate.mockResolvedValue({ user, method: "oauth", scopes: ["sharpner:read", "sharpner:write"] });
   mocks.fileFor.mockImplementation(async (_env: Env, _user: string, id: string) => ({ id, name: id === "file" ? "tupredices" : id, library_id: null }));
   mocks.outline.mockResolvedValue(outline);
   mocks.instances.mockReturnValue([]);
@@ -212,12 +210,7 @@ describe("agent Design System canvas pages and Brand", () => {
     expect(mocks.apply.mock.calls.at(-1)![0]).toBe("file");
   });
 
-  it("enforces membership and write scope for Brand and page conversion", async () => {
-    mocks.authenticate.mockResolvedValue({ user, method: "oauth", scopes: ["sharpner:read"] });
-    expect((await call("get_design_system", { fileId: "file" })).isError).not.toBe(true);
-    expect((await call("set_brand", { fileId: "file", name: "Denied" })).isError).toBe(true);
-    expect((await call("update_page", { fileId: "file", pageId: "ds", kind: "design-system" })).isError).toBe(true);
-    mocks.authenticate.mockResolvedValue({ user, method: "oauth", scopes: ["sharpner:read", "sharpner:write"] });
+  it("enforces membership for Brand and page conversion", async () => {
     mocks.fileFor.mockResolvedValue(null);
     expect((await call("set_brand", { fileId: "other", name: "Denied" })).isError).toBe(true);
     expect(mocks.apply).not.toHaveBeenCalled();

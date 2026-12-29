@@ -1,19 +1,17 @@
 # Architecture
 
-Sharpner runs as one Cloudflare Worker. The browser, REST routes, and MCP tools
-share a file model; each file has one SQLite-backed Durable Object to serialize
-edits and fan out changes.
+Sharpner is one Cloudflare Worker, which `pnpm start` runs on your own machine. The
+browser, REST routes, and MCP tools share a file model; each file has one SQLite-backed
+Durable Object to serialize edits and fan out changes.
 
 ## Finding your way around
 
 | Module | Responsibility |
 | --- | --- |
-| `src/App.tsx` | Clerk sign-in pages and theme, routing, and workspace bootstrap |
-| `src/Landing.tsx` | Minimal signed-out introduction and sign-in action |
+| `src/App.tsx` | Routing and workspace bootstrap |
 | `src/Home.tsx` | Workspace file grid, search, and agent connection |
 | `src/search.ts` | Search matching: files by name and library name, pages by name, description and section |
 | `src/Editor.tsx` | File lifecycle, page organization, sharing, and presence |
-| `src/file-startup.ts` | Bounded direct-file preconnection, identity verification, and ownership transfer |
 | `src/Comments.tsx` | Canvas feedback list, thread conversations, and comment composition with `@` mentions |
 | `src/Notifications.tsx` | The mention bell on Home and in the file, backed by `src/notification-store.ts` |
 | `src/presence.ts` | Active member grouping across tabs and pages |
@@ -32,16 +30,15 @@ edits and fan out changes.
 | `src/preview-loader.ts` | Batched preview transport, bitmap decoding and request backpressure |
 | `src/touch-gestures.ts` | Touch navigation state machine |
 | `src/components/ui/` | shadcn/ui primitives |
-| `worker/index.ts` | HTTP routes and authenticated browser entry points |
-| `worker/auth.ts` | Clerk verification and session/machine permission checks |
-| `worker/oauth.ts` | OAuth protected-resource metadata and the MCP authorization challenge |
-| `worker/accounts.ts` | Clerk identity projections and webhook reconciliation |
+| `worker/index.ts` | HTTP routes |
+| `worker/guard.ts` | The only protection: which hosts the app answers to, and refusing other websites |
+| `worker/member.ts` | The one built-in member and workspace |
 | `worker/data.ts` | Workspace-scoped D1 queries and file operations |
 | `worker/assets.ts` | Asset and preview-batch delivery from R2 |
 | `worker/viewer-access.ts` | Fencing for share-link lookups that race a viewer revocation |
 | `worker/room.ts` | Per-file persistence, realtime sync, and preview queue |
 | `worker/comments.ts` | Transactional SQLite comment storage and anchor lifecycle |
-| `worker/notifications.ts` | Mention recipients, the D1 notification inbox and optional Resend email |
+| `worker/notifications.ts` | Mention recipients and the D1 notification inbox |
 | `worker/mcp.ts` | Agent tools and input validation |
 | `worker/skills/sharpner/` | The skill and references agents read through `read_skill` |
 | `worker/friction.ts` | Agent friction reports, deduplication, and ranking |
@@ -52,7 +49,6 @@ edits and fan out changes.
 | `worker/thumbnail-policy.ts` | Automatic preview budgets and queue limits, including the temporary `BACKFILL` exception |
 | `worker/thumbnail-css.ts`, `worker/render-fonts.ts` | Compiled Tailwind CSS and prepared fonts for rendered previews |
 | `shared/types.ts` | Wire messages, documents, and design-system composition |
-| `shared/session-principal.ts` | Immutable Clerk identity binding across HTTP, socket init, and SDK |
 | `shared/build.ts`, `src/stale-build.ts` | The deploy a bundle came from; a tab whose room `init` reports another build reloads once (or offers to, while someone types) |
 | `shared/approvals.ts` | Which nodes can be approved, and whether an approval still matches the design |
 | `shared/comments.ts` | Comment input limits and node-relative pin coordinates |
@@ -64,7 +60,7 @@ edits and fan out changes.
 | `shared/thumbnails.ts` | Preview selection for a node |
 
 Read [CONTEXT.md](../CONTEXT.md) for the vocabulary before changing the file model.
-A workspace controls membership; a file contains pages; a page contains nodes.
+A workspace holds the files; a file contains pages; a page contains nodes.
 
 ## Design systems and libraries
 
@@ -187,40 +183,11 @@ for lifecycle, resource policy and isolation limits.
 
 Visible frames, components, and token sheets can sharpen on the canvas before reaching the DOM threshold. Once the initial small-preview pass is complete and the camera stops, nodes at least 64 device pixels wide can load their sharper preview through a separate queue capped at 32 entries, 32 million decoded pixels, and two concurrent image loads. A separate transport uses one stable high-preview batch at a time while retaining the two-image decode limit. Admission estimates match the renderer's maximum width of 1280px without assuming smaller frames are enlarged. This keeps the working set stable instead of replacing batches as actual image sizes arrive. The small preview stays visible until the sharper one is ready. Data Saver and limited connection hints disable this optional work; browsers without those hints use the bounded queue. These upgrades fetch neither live sources nor original image uploads, and cached sharp previews remain visible during navigation.
 
-Initial sync sends geometry, with HTML fetched only for live nodes and the file's design-system definitions. The reusable screen-source cache is limited to 128 entries / 8 MiB of UTF-16 text; the current live working set and required design definitions remain pinned. Matching source revisions survive reconnects. Source requests have backpressure, and responses stream in byte-bounded batches. The HTML starts public sign-in configuration and Clerk script preloads while the application bundle downloads; React shares the parsed configuration and retains its normal retry flow. Shared view links skip this bootstrap, and old hostnames wait to redirect before loading Clerk. The workspace bootstrap returns the verified account and active workspace's file summaries together, avoiding a second authenticated request before showing file cards; later file changes refresh through the workspace detail route. The editor and signed-out landing page load in separate chunks. On direct file and shared links, the initial HTML preloads the emitted editor chunk and its static imports while sign-in initializes; workspace and landing routes skip those downloads. Editor mounting uses an explicit loading state, avoiding a Suspense fallback delay before file metadata and the socket can start even when editor modules are cached. The landing page opens the in-app `/sign-in` page, which renders Clerk's prebuilt sign-in (and `/sign-up`) with hash routing and returns to the current same-origin file/page/selection URL through `redirect_url`. Agent OAuth still signs in on Clerk's hosted Account Portal. Agent setup and imperative dialogs download on their first action; the dialog interface captures the initiating control before loading, safely cancels failed downloads or disconnected controls, and preserves focus restoration. Direct file loads start metadata and the socket concurrently, obtain the verified author with file metadata, and skip the separate account bootstrap request. Current Clerk user and membership reads run concurrently without caching authorization.
+Initial sync sends geometry, with HTML fetched only for live nodes and the file's design-system definitions. The reusable screen-source cache is limited to 128 entries / 8 MiB of UTF-16 text; the current live working set and required design definitions remain pinned. Matching source revisions survive reconnects. Source requests have backpressure, and responses stream in byte-bounded batches. The workspace bootstrap returns the member, the workspace and its file summaries together, avoiding a second authenticated request before showing file cards; later file changes refresh through the workspace detail route. The editor loads in a separate chunk. On direct file and shared links, the initial HTML preloads the emitted editor chunk and its static imports; the workspace route skips those downloads. Editor mounting uses an explicit loading state, avoiding a Suspense fallback delay before file metadata and the socket can start even when editor modules are cached. Agent setup and imperative dialogs download on their first action; the dialog interface captures the initiating control before loading, safely cancels failed downloads or disconnected controls, and preserves focus restoration. Direct file loads start metadata and the socket concurrently, and skip the workspace bootstrap request.
 
-Hashed build assets under `/assets/` have immutable browser caching, so cached refreshes do not revalidate each JavaScript, CSS, and font file. HTML and authenticated responses retain their separate cache policies. The direct-file preload script runs before the built stylesheet, after the public auth bootstrap, avoiding a stylesheet wait before editor downloads. Ready canvas content appears immediately, without a blur-and-fade entrance.
+Hashed build assets under `/assets/` have immutable browser caching, so cached refreshes do not revalidate each JavaScript, CSS, and font file. HTML and API responses retain their separate cache policies. The direct-file preload script runs before the built stylesheet, avoiding a stylesheet wait before editor downloads. Ready canvas content appears immediately, without a blur-and-fade entrance.
 
-Account reconciliation still fetches current Clerk user and membership data on every authenticated request. Its normal database path uses two batches: read the previous author and removed memberships, then write the projection and return the reconciled author and workspaces atomically. Removed-member sockets must finish revoking before the projection batch can prune membership.
-
-Direct file startup can overlap Clerk SDK initialization. After public configuration
-has passed the canonical-origin check and the lazy editor module is available, a
-nonempty `__session` cookie is only a hint to start one abortable cookie-authenticated
-metadata request and one quiet Room. Both requests still perform ordinary server
-authorization and fresh membership reconciliation. Workspace routes do no editor,
-socket, or file API prefetch; shared links retain their anonymous startup.
-
-The route owns the pending attempt until Editor claims it. A claim does not expose
-data: metadata and authenticated socket `init` must carry matching verified Clerk
-user ID, session ID, and active organization context, and all three must match the
-loaded SDK identity. Local author and workspace IDs cannot establish this binding.
-The file's workspace can differ from the credential's active organization; the
-existing workspace switch closes that attempt and starts under the new context.
-Anonymous socket init omits the principal and member lease entirely.
-
-Pending state lives only in memory for at most five seconds, with at most 128
-socket messages / 4 MiB of UTF-16 message data and 1 MiB of metadata. The Room sends
-no presence, source requests, renewal, or reconnect work before adoption. Failures,
-expired leases, unsupported old init/metadata, identity mismatches, route departure,
-and sign-out discard the attempt. Editor owns adopted Room cleanup; same-file page,
-selection, and query navigation retain it. Account, session, and organization changes
-remount the authenticated destination. The normal SDK-backed path remains the
-rolling-deployment fallback for old servers without principal fields; when either
-response supplies a principal, both must match the SDK before canvas display.
-Adopted/current-server connections also recheck the binding on reconnect. Nothing
-stores auth or prefetched private data in localStorage or a service worker.
-
-Worker fetch handlers use Cloudflare Smart Placement to reduce waits on upstream services. Static build assets still serve at the edge. Placement needs traffic to learn suitable locations; inspect `cf-placement` and measure authenticated socket readiness and preview loading after deployment. Asset routes use the location's Cache API, so a placement change can initially miss previews cached elsewhere.
+On Cloudflare, Worker fetch handlers use Smart Placement to reduce waits on upstream services. Static build assets still serve at the edge. Placement needs traffic to learn suitable locations; inspect `cf-placement` and measure socket readiness and preview loading after deployment. Asset routes use the location's Cache API, so a placement change can initially miss previews cached elsewhere.
 
 The file's Durable Object renders the first edit after a quiet spell at once and debounces later edits in a burst for 1.2 seconds. A shared `ThumbnailQueue` grants one browser slot across automatic previews and explicit screenshots. Automatic work runs whether or not anyone has the file open, so a preview follows an agent's edit, including every screen and component that uses an edited component, without waiting for a viewer. It gives workspaces and files fair turns and prioritizes viewed pages. Daily browser-time budgets bound the bill: 15 minutes per file, 30 per workspace and 90 overall (restored 13 Nov 2026 after nine days without them). A browser session spans up to eight seconds of queue work with four tabs, re-querying between batches of 96. Each tab renders a sprite of up to 24 nodes from one page, one iframe per node, captured once; a node that cannot share a sprite renders alone. A design-system edit does not end the session: revision checks drop the renders it superseded. Idle browser time is billed, so a healthy turn leaves its browser running only when another turn is due at once (its file has previews left, or another file is waiting); the next turn reconnects within 3 seconds or the queue closes the browser. Any other turn closes its browser. Failed pairs retry up to three times. Superseded objects are deleted while one selected fallback remains visible. See [thumbnail rendering](thumbnail-rendering.md) for policy, measurements, costs and alternatives. Thumbnails use immutable R2 URLs. Small viewport previews are fetched in groups of up to sixteen immutable thumbnail names, with four batches in flight. A preview keeps its group while it stays admitted, so a pan requests only the previews it newly admits; newly admitted names are sorted before grouping, so the opening view's keys stay stable. Each response reads at most eight R2 objects concurrently and includes at most 1 MiB of image bytes; missing, over-budget or undecodable images fall back to their individual URLs. Batch previews decode to bitmaps before their first paint, and the cache closes a bitmap as soon as it evicts it. Groups and prefetched encoded data are bounded by the canvas's admitted viewport working set and released on navigation or disposal. Larger previews use a separate single-batch loader with the existing 32-million-pixel budget and two-image decode limit. Original uploads keep native image loading and HTTP caching.
 
@@ -230,7 +197,7 @@ A component in a catalog section on the marked Design System page is a **catalog
 
 Known limitations: the initial sync still includes geometry for the whole file, including other pages; HTML and image loading are lazy. Canvas-layer nodes paint beneath DOM-layer nodes, so overlapping nodes of very different on-screen sizes can stack incorrectly. Zoomed-out edits appear after the replacement thumbnail is ready. Generating new previews is separate from opening an existing file with previews ready.
 
-Touch navigation uses one finger to pan, two to pinch, and a double-tap to fit a design. Native non-passive touch and Safari gesture handlers keep canvas gestures from becoming page gestures, including when a finger leaves the surface. The editor contains document overscroll; workspace pages and menu scrolling retain their browser behavior. Navbar marks use a tightly framed transparent SVG, separate from the tile used for the favicon and Clerk branding. Responsive layouts retain the same Mira component sizes and padding; mobile changes rearrange controls and constrain widths, rather than enlarging buttons, tabs, inputs, or menus.
+Touch navigation uses one finger to pan, two to pinch, and a double-tap to fit a design. Native non-passive touch and Safari gesture handlers keep canvas gestures from becoming page gestures, including when a finger leaves the surface. The editor contains document overscroll; workspace pages and menu scrolling retain their browser behavior. Navbar marks use a tightly framed transparent SVG, separate from the tile used for the favicon. Responsive layouts retain the same Mira component sizes and padding; mobile changes rearrange controls and constrain widths, rather than enlarging buttons, tabs, inputs, or menus.
 
 The editor is a shell around the canvas sheet. The sheet is the camera's viewport: it is inset from the
 window and narrows when the comments column opens, and every gesture measures its own rect, so a resize only
@@ -269,11 +236,12 @@ Links without a target retain the remembered-page behavior.
 The collaboration notch displays a compact avatar stack for connected members, grouped
 by member across tabs. Its people list shows their open pages. Disconnecting
 clears stale peers until the socket reconnects; agent edit activity is separate.
-Presence messages supply geometry only and cannot override verified identities.
+Everyone is the built-in member, so the stack shows one person however many are connected.
+Presence messages supply geometry only.
 
 Comments live in the file's SQLite Durable Object. Initial sync sends thread
 summaries and pin metadata; full messages load only when opening a thread.
-Authenticated HTTP routes and MCP tools write through the same transactional
+HTTP routes and MCP tools write through the same transactional
 room methods, then broadcast versioned summaries to members. Late HTTP responses
 cannot undo newer realtime state or resurrect deleted threads. Node-relative
 anchors follow computed layout; node deletion detaches feedback at its previous
@@ -284,8 +252,7 @@ neither comment summaries nor conversations.
 Mentions: a message stores the members it tags as `mentions`, after the route keeps only current members of the
 file's workspace (`worker/notifications.ts`). Once the comment is saved, each tagged member gets a row in D1's
 `notifications` table, written after the response so the comment never waits on it. That row is the member's inbox
-across files. If `RESEND_API_KEY` and `EMAIL_FROM` are set, each member is also emailed through Resend. A failed
-notification is logged and never fails the comment, because a retry would post the comment twice. The bell
+across files. A failed notification is logged and never fails the comment, because a retry would post the comment twice. The bell
 (`src/Notifications.tsx`) polls `/api/notifications` each minute while visible. Its links open
 `/f/<file>?page=…&comment=<thread>`, and opening a thread marks that thread's notifications read. Agents tag members
 with the `mentions` argument of `add_comment` and `reply_to_comment`, using ids from `get_app_state`.
@@ -313,17 +280,19 @@ reserves canvas space so focused pins use the visible preview area. Closing the
 panel or switching threads preserves unfinished text during the editor session; closing also returns
 keyboard focus to the comments control.
 
-Clerk Users identify people; Clerk Organizations are workspaces. Personal Accounts are disabled. The browser uses Clerk sign-in, the organization switcher, and the account menu. Workspace membership and invitations are managed in Clerk rather than separate Sharpner forms.
+There is no sign-in ([decision](adr/0003-no-sign-in.md)). Every `/api` request and every MCP call acts as the built-in
+member of `worker/member.ts`, who owns the one workspace; migration `0007` seeds the same rows. The membership and
+ownership checks in the routes stay, and that member passes them. Files of any other workspace in the database do not show.
 
-Sharpner verifies credentials against its configured Clerk instance, then reconciles the person's current memberships before each authenticated HTTP request. D1 preserves stable local author/workspace IDs linked to immutable Clerk IDs; supported roles are `org:admin` → owner and `org:member` → member. Signed Clerk webhooks also reconcile changes and close affected open file sockets when access is removed.
+`worker/guard.ts` is the only protection. It answers only to `localhost`, `127.0.0.1`, `[::1]` and the names in
+`ALLOWED_HOSTS`, and refuses `/api` and `/mcp` requests whose `Origin` names another host, including the `null` origin of a
+sandboxed design. `vite.config.ts` reads `ALLOWED_HOSTS` when it starts or builds, from the environment or else from the `vars` in
+`wrangler.jsonc`, and passes it, in lower case, to both Vite's own host check and the Worker. A proxy in front must pass the
+original `Host` on. The app listens on `127.0.0.1:5199`. Static files are served without the guard; they hold no designs.
 
-File sockets retain the verified session JWT's expiry and session ID. The browser renews the lease 15 seconds before expiry through an authenticated HTTP request with a freshly requested Clerk token. Renewal rechecks current workspace/file access and requires the same file, author, session, connection ID, and configured issuer. It updates the persisted attachment without reconnecting or resending the canvas. Every incoming message, outgoing update, and peer listing still checks expiry; expired or legacy connections close and reconnect through authenticated access checks. This works across Durable Object hibernation without resident server timers or Clerk calls for cursor traffic. Session-ended, removed, and revoked webhooks also close that member's open sockets; other valid sessions can reconnect.
-
-Migration `0002` adds the Clerk links without deleting historical users, workspaces, memberships, invites, files, or old key rows. Unlinked legacy rows do not grant access. Old cookies, GitHub/dev sign-in routes, and local agent keys are no longer accepted; names and logins never automatically claim historical data. See [the identity and OAuth decision](adr/0002-clerk-workspaces-and-oauth.md).
-
-View links use a random 256-bit capability in `/s/:token`, enabled or revoked from file options. Migration `0003` adds the per-file share token. Member sockets accept presence and source reads; the canvas is view only in the browser, and a stray edit message is refused with a fresh `init`. Agents change the canvas through MCP. Anonymous viewer sockets accept source reads only, omit member identities and presence, and recheck token access on connection and source requests. Revocation fences upgrades already in flight as well as closing accepted sockets. A one-hour socket lease forces periodic revalidation without a resident timer. Anyone holding an enabled link can view the file's design content and inherited design system.
+View links use a random 256-bit capability in `/s/:token`, enabled or revoked from file options. Migration `0003` adds the per-file share token. Member sockets accept presence and source reads; the canvas is view only in the browser, and a stray edit message is refused with a fresh `init`. Agents change the canvas through MCP. Anonymous viewer sockets accept source reads only, omit member identities and presence, and recheck token access on connection and source requests. Revocation fences upgrades already in flight as well as closing accepted sockets. Anyone holding an enabled link can view the file's design content and inherited design system. A link limits what the interface shows, not who gets in: its holder can also open the app itself.
 
 ## Decisions
 
 - [HTML-native design systems](adr/0001-html-native-design-system.md)
-- [Clerk workspaces and OAuth](adr/0002-clerk-workspaces-and-oauth.md)
+- [No sign-in](adr/0003-no-sign-in.md)

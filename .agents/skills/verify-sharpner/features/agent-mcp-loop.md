@@ -1,6 +1,6 @@
 # Agent MCP loop
 
-Status: verified 2026-11-02 against commit 514347d (every step driven live).
+Status: verified 2026-12-29 on the change that removed sign-in (every step driven live).
 
 A member connects an agent, and the agent works in the member's workspace through
 MCP. When the agent adds or edits frames, the change appears on the member's open
@@ -9,7 +9,7 @@ page and selection the member has, and can screenshot frames.
 
 ## Sub-features
 
-- `mcp-connect`: the agent connects through Clerk OAuth with the member's approval.
+- `mcp-connect`: the agent lists the tools without credentials.
 - `mcp-state`: `get_app_state` shows the member, the workspace, and the open file, page and selection.
 - `mcp-create-live`: `create_section` and `create_nodes` add a frame that appears and renders on the open canvas.
 - `mcp-edit-live`: `edit_node_source` changes the open frame without a reload.
@@ -18,7 +18,7 @@ page and selection the member has, and can screenshot frames.
 ## How to get to it (user POV)
 
 - The member selects `Connect agent` on the workspace home and follows the
-  instructions. The harness runs the same OAuth flow with `node $V mcp-login`.
+  instructions.
 - The agent calls tools on `/mcp`. The harness calls them with `node $V mcp
   <tool> '<json>'`.
 
@@ -28,13 +28,11 @@ Preconditions:
 
 - Baseline preconditions. `node $V doctor` shows `PASS browser-sockets`.
 
-- **Connect the agent.** Run `node $V mcp-login`. The output ends with `Agent
-  connected through Clerk OAuth`. Doctor shows `PASS agent`.
 - **List tools.** Run `node $V mcp --list`. The list includes `get_app_state`,
   `create_file`, `create_section`, `create_nodes`, `edit_node_source` and
   `screenshot_nodes`.
 - **Read the member's state.** Run `node $V mcp get_app_state`. The response names
-  the member `Sharpner Verify` and the workspace `Sharpner Verify` with its `id`.
+  the member `Designer` and the workspace `Designs` with its `id`.
 - **Create a file.** Run `node $V mcp create_file
   '{"workspaceId":"<workspaceId>","name":"Verify MCP loop"}'`. The response has
   `fileId` and the first page's `id`.
@@ -42,8 +40,8 @@ Preconditions:
   --text "This page is empty"`, then `node $V capture mcp-loop before`.
 - **Mark the page.** Run `node $V ab eval 'window.__verifyMarker = 1'`. A reload
   would clear this marker.
-- **Check the agent sees the file.** Run `node $V mcp get_app_state`. `active.file`
-  is `Verify MCP loop` and `active.page` is `Page 1`.
+- **Check the agent sees the file.** Run `node $V mcp get_app_state`. `active.fileName`
+  is `Verify MCP loop` and `active.currentPage.name` is `Page 1`.
 - **Add a section.** Run `node $V mcp create_section
   '{"fileId":"<fileId>","name":"Verify"}'`. The section label `Verify` appears on
   the canvas.
@@ -69,7 +67,7 @@ Preconditions:
   node with `kind` `frame`.
 - **Screenshot through the agent.** Run `node $V mcp screenshot_nodes
   '{"fileId":"<fileId>","nodeIds":["<nodeId>"]}'`. The command prints `image:
-  <run dir>/evidence/mcp/NN-screenshot_nodes-0.png`, which shows the edited card.
+  <run dir>/evidence/mcp/NN-screenshot_nodes-1.jpeg`, which shows the edited card.
 - **Proof.** The `evidence/mcp-loop/` captures and the `evidence/mcp/` response
   bodies prove the loop.
 
@@ -77,7 +75,7 @@ Preconditions:
 
 - The edit appears without a reload but stays on `Rendering…` when the browser
   cannot send on its socket. Doctor's `browser-sockets` row then fails. Run `node
-  $V ab close`, then `node $V signin`.
+  $V ab close`, then open the file again.
 - `ab wait --fn` needs a boolean. `document.querySelector(...)` alone returns an
   element and does not work.
 - The preview iframe is sandboxed, so the page cannot read its text. Prove the
@@ -86,6 +84,5 @@ Preconditions:
   not proven. Open the file again and repeat the edit.
 - `mcp` saves every response under `evidence/mcp/`, numbered in call order. Cite
   those files, not the terminal output.
-- Cleanup revokes the agent connection. Run `mcp-login` again in a new run.
 - Click a frame's body to select it. Its label sits above the frame's bounds, so a
   click on the label selects the section around the frame instead.

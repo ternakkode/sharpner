@@ -3,6 +3,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
+import { unstable_readConfig as readWranglerConfig } from "wrangler";
 import { execSync } from "node:child_process";
 import { editorPreload } from "./vite.editor-preload";
 
@@ -16,8 +17,15 @@ function buildId(command: string) {
   return (process.env.SHARPNER_BUILD = `${commit || "build"}-${Date.now().toString(36)}`);
 }
 
+// There is no sign-in, so the app listens on this machine only and answers to localhost. ALLOWED_HOSTS, from the
+// environment or else the vars in wrangler.jsonc, adds names for this server and for the Worker (worker/guard.ts).
+const ALLOWED_HOSTS = String(process.env.ALLOWED_HOSTS ?? readWranglerConfig({}).vars.ALLOWED_HOSTS ?? "").toLowerCase();
+const server = { host: "127.0.0.1", port: 5199, strictPort: true, allowedHosts: ALLOWED_HOSTS.split(",").map((host) => host.trim()).filter(Boolean) };
+
 export default defineConfig(({ command }) => ({
+  server,
+  preview: server,
   define: { __SHARPNER_BUILD__: JSON.stringify(buildId(command)) },
-  plugins: [react(), tailwindcss(), cloudflare(), editorPreload()],
+  plugins: [react(), tailwindcss(), cloudflare({ config: { vars: { ALLOWED_HOSTS } } }), editorPreload()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
 }));

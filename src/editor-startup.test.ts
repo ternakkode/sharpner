@@ -7,15 +7,9 @@ vi.mock("react", async (original) => ({
   useState: (value: unknown) => [value, (next: unknown) => state.changes.push(next)],
   useEffect: (effect: () => (() => void) | void) => { state.cleanup = effect() ?? null; },
 }));
-vi.mock("@clerk/react", async (original) => ({
-  ...await original<typeof import("@clerk/react")>(),
-  useAuth: () => ({ userId: "clerk-person", sessionId: "sdk-session", orgId: "org-one" }),
-  useClerk: () => ({ setActive: vi.fn() }),
-}));
 vi.mock("./api", async (original) => ({ ...await original<typeof import("./api")>(), api: state.api }));
 
 import { Editor } from "./Editor";
-import { cancelFileStartup } from "./file-startup";
 
 class Socket {
   static OPEN = 1;
@@ -35,13 +29,13 @@ beforeEach(() => {
   vi.stubGlobal("location", { protocol: "https:", host: "sharpner.example" });
   vi.stubGlobal("WebSocket", Socket);
 });
-afterEach(() => { state.cleanup?.(); cancelFileStartup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+afterEach(() => { state.cleanup?.(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-it("waits for socket identity before exposing legacy metadata on the regular startup path", async () => {
+it("shows the file only once both its details and its live connection are here", async () => {
   const metadata = {
     user: { id: "legacy-author", name: "Member", login: "member", avatar_url: null },
     file: { id: "file-one", name: "Private file", workspace_id: "workspace-one", library_id: null },
-    workspace: { id: "workspace-one", clerkOrganizationId: "org-one", name: "Workspace", role: "owner" },
+    workspace: { id: "workspace-one", name: "Workspace", role: "owner" },
     files: [], shareToken: null,
   };
   state.api.mockResolvedValue(metadata);
@@ -53,10 +47,7 @@ it("waits for socket identity before exposing legacy metadata on the regular sta
   const socket = Socket.instances[0]!;
   socket.onmessage?.({ data: JSON.stringify({
     type: "init", cid: "connection", pages: [], nodes: [], peers: [], library: null,
-    principal: { clerkUserId: "clerk-person", sessionId: "different-session", organizationId: "org-one" },
-    sessionExpiresAt: Date.now() + 60_000,
   }) });
-  expect(state.changes).toContain("Your session changed. Reload this file to continue.");
-  expect(state.changes).not.toContain(metadata);
-  expect(socket.close).toHaveBeenCalledOnce();
+  expect(state.changes).toContain(metadata);
+  expect(socket.close).not.toHaveBeenCalled();
 });

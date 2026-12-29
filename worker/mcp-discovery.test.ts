@@ -2,10 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import type { CallToolResult, InitializeResult, ListToolsResult } from "@modelcontextprotocol/sdk/types.js";
 
-vi.mock("./auth", async (original) => ({ ...await original<typeof import("./auth")>(),
-  authenticate: async () => ({ user: { id: "alice", name: "Alice", login: "alice", avatar_url: null },
-    method: "oauth", scopes: ["sharpner:read"] }),
-}));
 import { mcp } from "./mcp";
 
 async function rpc<T>(method: string, params: unknown, browser = false) {
@@ -42,7 +38,7 @@ describe("MCP discovery context budget", () => {
     }
   });
 
-  it("returns SKILL.md by default and serves each linked reference on request for read-only agents", async () => {
+  it("returns SKILL.md by default and serves each linked reference on request", async () => {
     const { tools } = await rpc<ListToolsResult>("tools/list", {});
     const reader = tools.find((tool) => tool.name === "read_skill")!;
     expect(reader.annotations?.readOnlyHint).toBe(true);
@@ -71,4 +67,10 @@ describe("MCP discovery context budget", () => {
       expect(result.isError, path).toBe(true);
     }
   });
+});
+
+it.each(["GET", "DELETE"])("answers %s at once instead of holding a stream open", async (method) => {
+  const response = await mcp.request("https://sharpner.example/", { method, headers: { accept: "text/event-stream" } }, {} as Env);
+  expect(response.status).toBe(405);
+  expect(response.headers.get("allow")).toBe("POST");
 });

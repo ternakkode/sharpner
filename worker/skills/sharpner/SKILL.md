@@ -81,6 +81,6 @@ Check `list_friction` before `report_friction`. Use `sameAs` for an existing iss
 
 Severity weights are blocker 5, major 3, and minor 1. Issues rank by their total weight. Use issueId to read all reports.
 
-File reports are visible to workspace members. Reports without fileId are private to the reporter. The Sharpner team can review all reports.
+Reports stay in this Sharpner's own database. Nobody outside it sees them.
 
-Exclude secrets. Quote only necessary design content. Reports change no designs; read-only connections can report problems.
+Exclude secrets. Quote only necessary design content. Reports change no designs.

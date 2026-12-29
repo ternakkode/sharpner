@@ -33,7 +33,7 @@ Do not run the full suite at the same time as a browser-driving job.
 | Change | Minimum proof |
 | --- | --- |
 | `shared/` layout, design system, specimens, thumbnails | A test at the module interface in the sibling `*.test.ts`. Layout changes also reflow surrounding sections; test that. |
-| Worker route, auth, sharing, webhooks | A Hono `app.request(...)` test in `worker/*.test.ts`, including the rejected case (wrong workspace, missing origin, expired session, viewer). |
+| Worker route, host and origin guard, sharing | A Hono `app.request(...)` test in `worker/*.test.ts`, including the rejected case (unknown file, host that is not allowed, another website's origin, viewer). |
 | MCP tool, schema or description | An `mcp.request` test like `worker/mcp-*.test.ts`. Keep `worker/mcp-discovery.test.ts` budgets green. Then call the tool against a local instance with the `verify-sharpner` skill. |
 | FileRoom protocol, revisions, presence, comments | A `worker/room-*.test.ts` test. Then drive two live sessions with `verify-sharpner` and confirm both see the change. |
 | Canvas or editor UI | Drive the changed flow in the running app with `verify-sharpner`. Check desktop and narrow mobile widths, keyboard navigation, focus restoration and reduced motion. Capture a screenshot and an ARIA snapshot; record a short video when motion or interaction matters. |

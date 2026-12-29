@@ -5,7 +5,6 @@ import { forceStateScript, stateVariantCss } from "./component-states";
 import { themeNames } from "./themes";
 import { previewPacingScript } from "./preview-pacing";
 import type { ThemeThumbnails } from "./thumbnails";
-import type { SessionPrincipal } from "./session-principal";
 import type { Approval } from "./approvals";
 export { tokenNames } from "./specimens";
 
@@ -137,7 +136,7 @@ export type ClientMsg =
   | { type: "source"; ids: string[] };
 
 export type ServerMsg =
-  | { type: "init"; build?: string; pages: Page[]; nodes: CanvasNode[]; cid: string; peers: Peer[]; library: LibraryInfo | null; brand?: Brand; comments?: CommentThread[]; approvals?: Approval[]; sessionExpiresAt?: number; principal?: SessionPrincipal; coverNodeId?: string | null }
+  | { type: "init"; build?: string; pages: Page[]; nodes: CanvasNode[]; cid: string; peers: Peer[]; library: LibraryInfo | null; brand?: Brand; comments?: CommentThread[]; approvals?: Approval[]; coverNodeId?: string | null }
   /** Full current state of everything an edit touched. Clients replace rather than merge. */
   | { type: "sync"; pages?: Page[]; pageDels?: string[]; nodes?: CanvasNode[]; nodeDels?: string[]; brand?: Brand; coverNodeId?: string | null; by: Actor | null }
   | { type: "source"; items: { id: string; rev: number; source: string }[] }

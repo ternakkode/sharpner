@@ -4,34 +4,23 @@ export class HttpError extends Error {
   }
 }
 
-type TokenGetter = ((options?: { skipCache?: boolean }) => Promise<string | null>) | null;
-let tokenGetter: TokenGetter = null;
-export const setApiTokenGetter = (getter: TokenGetter) => { tokenGetter = getter; };
-
-export async function api<T = unknown>(path: string, init?: RequestInit & { json?: unknown; freshToken?: boolean }): Promise<T> {
-  const auth = tokenGetter;
-  const token = await auth?.(init?.freshToken ? { skipCache: true } : undefined);
-  if (auth !== tokenGetter) throw new DOMException("The signed-in account changed.", "AbortError");
+export async function api<T = unknown>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
   const headers = new Headers(init?.headers);
   if (init?.json !== undefined) headers.set("content-type", "application/json");
-  if (token) headers.set("authorization", `Bearer ${token}`);
   const res = await fetch(`/api${path}`, {
     ...init,
     headers,
     body: init?.json !== undefined ? JSON.stringify(init.json) : init?.body,
   });
-  if (auth !== tokenGetter) throw new DOMException("The signed-in account changed.", "AbortError");
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
     throw new HttpError(res.status, body?.error ?? res.statusText);
   }
-  const data = res.status === 204 ? undefined : await res.json();
-  if (auth !== tokenGetter) throw new DOMException("The signed-in account changed.", "AbortError");
-  return data as T;
+  return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
 export type User = { id: string; login: string; name: string; avatar_url: string | null };
-export type Workspace = { id: string; clerkOrganizationId: string; name: string; role: "owner" | "member" };
+export type Workspace = { id: string; name: string; role: "owner" | "member" };
 export type Member = User & { role: "owner" | "member" };
 export type FileSummary = { id: string; name: string; cover: string | null; library_id: string | null; used_by: number; created_at: number; updated_at: number };
 export type FileInfo = { id: string; name: string; workspace_id: string; library_id: string | null };

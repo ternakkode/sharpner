@@ -1,13 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
-/** Mounts this close together belong to one wait, e.g. config → sign-in → file → canvas. */
+/** Mounts this close together belong to one wait, e.g. app → file → canvas. */
 const CONTINUE_MS = 250;
 const session = { start: 0, end: -Infinity, label: "" };
 
 /**
  * Full-screen waiting state: a glint sweeps across the mark on its key. Consecutive mounts
- * continue one session, so stepping through app, sign-in and file loading never restarts the entrance,
+ * continue one session, so stepping through app and file loading never restarts the entrance,
  * re-fades an unchanged label, or jumps the animation. Delayed slightly in CSS so fast loads never flash it.
  * `canvas` waits on the canvas sheet itself, so the editor arrives without a background change.
  */

@@ -1,7 +1,7 @@
 // Verification-only Vite config. `verify.mjs launch` starts Vite with it; do not run it by hand.
 //
 // It reuses the repository's vite.config.ts and swaps only the Cloudflare plugin, so that:
-// - the Worker reads a generated, production-free Wrangler config (no routes, no APP_ORIGIN),
+// - the Worker reads a generated, production-free Wrangler config (no routes, no vars),
 // - D1, R2 and Durable Object state lives in this run's scratch directory, not .wrangler/state,
 // - no binding can be remote (remoteBindings: false), and no inspector port collides.
 import { cloudflare } from "@cloudflare/vite-plugin";

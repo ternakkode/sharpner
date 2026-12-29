@@ -7,28 +7,20 @@ A shared infinite canvas where people and their AI agents design product UI toge
 ### People and access
 
 **Workspace**:
-The tenant: a group of members who share files and libraries.
+The group of members who share files and libraries. This fork has exactly one, named Designs.
 _Avoid_: Team, organization, org, tenant
 
 **Member**:
-A person who belongs to a workspace, either as an owner or a regular member. Members view the canvas, select designs, comment, approve frames and share; they change the canvas only by asking an agent. Only owners (Clerk organization admins) delete files. A member deletes their own comments and their agent's; owners delete anyone's.
+A person who uses the workspace. There is no sign-in: everyone acts as the one built-in member, Designer, who owns the workspace. Members view the canvas, select designs, comment, approve frames and share; they change the canvas only by asking an agent. They can delete files and comments.
 _Avoid_: User (when the workspace relationship matters), collaborator, seat
 
-**Invite**:
-A request for a person to join a workspace. They become a member when they accept it.
-_Avoid_: Invitation code, join link
-
 **Agent**:
-An AI client acting on a member's behalf, within that member's access.
+An AI client acting on a member's behalf, with that member's access.
 _Avoid_: Bot, assistant, AI
 
 **Agent connection**:
-A member’s authorization for an agent to work in the workspaces they can access.
+An agent's link to Sharpner over MCP. It needs no credentials.
 _Avoid_: Agent account, bot account
-
-**Agent key**:
-An optional secret that lets an agent act as a specific member, within the permissions granted to the key.
-_Avoid_: Token, API token, PAT (token means design token here)
 
 ### Files and the canvas
 
@@ -69,7 +61,7 @@ A tag of a workspace member in a comment, written `@Name`. It notifies that memb
 _Avoid_: Tag (as a noun for the record), ping, @-reply
 
 **Notification**:
-A member's record that they were mentioned: who mentioned them, the file, page and design, the comment's text, and a link that opens the thread. It is shown under the bell and, when email is configured, also emailed.
+A member's record that they were mentioned: who mentioned them, the file, page and design, the comment's text, and a link that opens the thread. It is shown under the bell.
 _Avoid_: Alert, inbox item, activity
 
 **Design dates**:
@@ -158,7 +150,7 @@ _Avoid_: Components page, styles page
 - Only an **Agent** changes a canvas: its pages, nodes, cover, Brand and library. A **Member**'s browser cannot.
 - A **Mention** names a **Member** of the file's **Workspace** and creates one **Notification** for them.
 - A **Frame** has at most one **Approval**. Deleting the frame deletes it.
-- An **Agent connection** lets an **Agent** act as exactly one **Member** and see that member's **Selection**; it cannot grant access beyond that member's workspaces.
+- An **Agent connection** lets an **Agent** act as the **Member** and see that member's **Selection**.
 
 ## Example dialogue
 
@@ -168,5 +160,5 @@ _Avoid_: Components page, styles page
 ## Flagged ambiguities
 
 - "Project" was used both for the canvas document and for the product being designed. Resolved: the document is a **File**; "project" is informal speech about the product, not a domain term.
-- "Token" was used for both agent credentials and design tokens. Resolved: **Agent connection** is the authorization, **Agent key** is an optional credential, and **Token** means design token only.
+- "Token" was used for both credentials and design tokens. Resolved: **Token** means design token only.
 - "Team", "org", and "workspace" were used interchangeably. Resolved: **Workspace**.

@@ -1,30 +1,25 @@
 #!/usr/bin/env node
-// verify-sharpner control CLI. Launches an isolated, production-free Sharpner, signs a
-// browser in as the verification member, calls MCP tools, captures evidence, and cleans up.
+// verify-sharpner control CLI. Launches an isolated, production-free Sharpner, drives it in
+// a browser, calls MCP tools, captures evidence, and cleans up.
 // Requires Node 24+, pnpm, and the agent-browser CLI. Run `verify.mjs help` for commands.
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseEnv } from "node:util";
 
 const SKILL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO = path.resolve(SKILL, "../../..");
 const POINTER = path.join(REPO, ".wrangler", "verify-sharpner", "current.json");
-const VERIFY_EMAIL = "sharpner-verify+clerk_test@example.com";
-const VERIFY_ORG = "Sharpner Verify";
 const DEFAULT_PORT = 5199;
-// The browser may reach only the local app, the Clerk development instance, the Tailwind CDN that frames
-// load, Google Fonts and unpkg (fonts and icon fonts that agent-authored tokens import), and Unsplash photos,
-// which designs use as images. All are read-only and none is production.
-const ALLOWED_DOMAINS = "127.0.0.1,localhost,*.clerk.accounts.dev,*.accounts.dev,img.clerk.com,cdn.jsdelivr.net,fonts.googleapis.com,fonts.gstatic.com,unpkg.com,images.unsplash.com";
+// The browser may reach only the local app, the Tailwind CDN that frames load, Google Fonts and unpkg (fonts
+// and icon fonts that agent-authored tokens import), and Unsplash photos, which designs
+// use as images. All are read-only and none is production.
+const ALLOWED_DOMAINS = "127.0.0.1,localhost,cdn.jsdelivr.net,fonts.googleapis.com,fonts.gstatic.com,unpkg.com,images.unsplash.com";
 // Restores WebSocket.OPEN and friends, which the allowlist wrapper drops. See browser-init.js.
 const INIT_SCRIPT = path.join(SKILL, "scripts", "browser-init.js");
 const SOCKETS_OK = "WebSocket.OPEN === 1 && WebSocket.CLOSED === 3";
-const LOCAL_ORIGIN = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/;
 
 const HELP = `verify-sharpner: drive a local, isolated Sharpner the way a member and an agent do.
 
@@ -33,17 +28,14 @@ Usage: node .agents/skills/verify-sharpner/scripts/verify.mjs <command> [options
   launch [--port 5199] [--run-dir DIR] [--slug NAME] [--no-browser-rendering]
                          Start an isolated instance and wait until it is usable.
   doctor                 Read-only health check. Exit 1 when the instance is unsafe or broken.
-  signin                 Ensure the verification member and workspace in the Clerk
-                         development instance, then sign the browser in.
   open [--viewer] <path> Open a local path (for example /f/<fileId>) in the member browser,
-                         or in the signed-out viewer browser with --viewer.
+                         or in the separate viewer browser with --viewer.
   ab <args...>           Run agent-browser in the member browser session.
-  viewer <args...>       Run agent-browser in a separate, signed-out viewer session.
+  viewer <args...>       Run agent-browser in a separate viewer session.
   capture [--viewer] <feature> <label>
                          Save a screenshot, ARIA snapshot and URL under evidence/<feature>/.
   api <METHOD> <path> [json]
-                         Call /api<path> as the member, with the browser's Clerk session.
-  mcp-login              Connect an agent: Clerk OAuth (PKCE) approved in the member browser.
+                         Call /api<path> as the member.
   mcp <tool> [json]      Call an MCP tool as the member's agent. "mcp --list" lists tools.
   status                 Print the current run as JSON.
   cleanup [--run-dir DIR]
@@ -57,13 +49,11 @@ class Failure extends Error {}
 const fail = (message) => { throw new Failure(message); };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const now = () => new Date().toISOString();
-const writeJson = (file, value, mode) => {
+const writeJson = (file, value) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n", mode ? { mode } : undefined);
+  fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n");
 };
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
-/** Hide one-time and session-binding values that Clerk puts in URLs before they reach output or evidence. */
-const redact = (text) => String(text ?? "").replace(/((?:__clerk_db_jwt|__clerk_ticket|code|state|code_challenge)(?:=|%3D))[^&%\s"]+/g, "$1<redacted>");
 const has = (command) => spawnSync("sh", ["-c", `command -v ${command}`], { stdio: "ignore" }).status === 0;
 
 function flags(args, names) {
@@ -97,34 +87,6 @@ function parseJsonc(text) {
     } else out += c;
   }
   return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"));
-}
-
-/** Read development Clerk settings at runtime. Secret values never leave this process except to Clerk and the child server. */
-function devVars() {
-  const file = path.join(REPO, ".dev.vars");
-  if (!fs.existsSync(file)) fail(".dev.vars is missing. Copy .dev.vars.example and add development Clerk keys (see CONTRIBUTING.md).");
-  const vars = parseEnv(fs.readFileSync(file, "utf8"));
-  if (!/^pk_test_/.test(vars.CLERK_PUBLISHABLE_KEY ?? "")) fail("CLERK_PUBLISHABLE_KEY in .dev.vars is not a development key (pk_test_). Refusing to verify against a production Clerk instance.");
-  if (!/^sk_test_/.test(vars.CLERK_SECRET_KEY ?? "")) fail("CLERK_SECRET_KEY in .dev.vars is not a development key (sk_test_). Refusing to verify against a production Clerk instance.");
-  return vars;
-}
-
-function clerkIssuer(publishableKey) {
-  const host = Buffer.from(publishableKey.replace(/^pk_(test|live)_/, ""), "base64").toString().replace(/\$$/, "");
-  if (!/^[a-z0-9.-]+\.clerk\.accounts\.dev$/i.test(host)) fail("The publishable key does not name a Clerk development host (*.clerk.accounts.dev).");
-  return `https://${host}`;
-}
-
-async function clerk(method, route, body) {
-  const { CLERK_SECRET_KEY } = devVars();
-  const response = await fetch(`https://api.clerk.com/v1${route}`, {
-    method,
-    headers: { authorization: `Bearer ${CLERK_SECRET_KEY}`, "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = await response.json().catch(() => null);
-  if (!response.ok) fail(`Clerk ${method} ${route} failed with ${response.status}: ${data?.errors?.[0]?.long_message ?? data?.errors?.[0]?.message ?? "no details"}`);
-  return data;
 }
 
 // ---------- run state ----------
@@ -225,15 +187,6 @@ function requireLocalTarget(run, target) {
   return url.href;
 }
 
-async function waitFor(run, expression, { timeout = 60_000, viewer = false, label = expression } = {}) {
-  const until = Date.now() + timeout;
-  while (Date.now() < until) {
-    try { if (evaluate(run, `(() => { try { return Boolean(${expression}); } catch { return false; } })()`, { viewer })) return; } catch { /* page navigating */ }
-    await sleep(500);
-  }
-  fail(`Timed out after ${timeout / 1000}s waiting for ${label}.`);
-}
-
 // ---------- commands ----------
 
 async function launch(args) {
@@ -245,7 +198,6 @@ async function launch(args) {
     if (alive(run.pid) || markedProcesses(run.id).length) fail(`A verification run is already active at ${existing} (${run.origin}). Run \`verify.mjs cleanup\` first.`);
   }
   if (!fs.existsSync(path.join(REPO, "node_modules", ".bin", "vite"))) fail("node_modules is missing. Run `pnpm install --frozen-lockfile`.");
-  const vars = devVars();
   if (!(await portFree(port))) fail(`Port ${port} is already in use. Choose another with --port; never drive a server this run did not start.`);
 
   const id = crypto.randomBytes(6).toString("hex");
@@ -256,8 +208,8 @@ async function launch(args) {
   fs.mkdirSync(path.join(evidence, "logs"), { recursive: true });
   fs.mkdirSync(scratch, { recursive: true });
 
-  // A production-free Worker config derived from the committed example: no routes, no APP_ORIGIN,
-  // local D1 ID, absolute paths, and Clerk keys declared as secrets read from this process's env.
+  // A production-free Worker config derived from the committed example: no routes, no vars,
+  // local D1 ID and absolute paths.
   const config = parseJsonc(fs.readFileSync(path.join(REPO, "wrangler.example.jsonc"), "utf8"));
   delete config.$schema;
   delete config.routes;
@@ -268,25 +220,19 @@ async function launch(args) {
     db.migrations_dir = path.join(REPO, db.migrations_dir ?? "migrations");
   }
   if (options["no-browser-rendering"]) delete config.browser;
-  // An optional render host (tools/render-host) for this run: its token and the workspaces it serves, from .dev.vars.
-  const renderHost = vars.RENDER_HOST_TOKEN ? { RENDER_HOST_TOKEN: vars.RENDER_HOST_TOKEN } : {};
-  config.vars = { CLERK_MCP_CLIENT_ID: "", CLERK_MCP_CALLBACK_PORT: "", CLERK_API_KEYS_ENABLED: "", ...(vars.RENDER_HOST_TOKEN ? { RENDER_HOST_WORKSPACES: vars.RENDER_HOST_WORKSPACES ?? "" } : {}) };
-  config.secrets = { required: ["CLERK_PUBLISHABLE_KEY", "CLERK_SECRET_KEY", ...Object.keys(renderHost)] };
+  // An optional render host (tools/render-host) for this run: its token and the workspaces it serves, from the environment.
+  const { RENDER_HOST_TOKEN, RENDER_HOST_WORKSPACES = "*" } = process.env;
+  config.vars = RENDER_HOST_TOKEN ? { RENDER_HOST_WORKSPACES } : {};
+  if (RENDER_HOST_TOKEN) config.secrets = { required: ["RENDER_HOST_TOKEN"] };
   const configFile = path.join(scratch, "wrangler.verify.json");
   writeJson(configFile, config);
   writeJson(path.join(evidence, "wrangler.verify.json"), config);
 
   const childEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    !/^(APP_ORIGIN|CLERK_|CLOUDFLARE_|WRANGLER_|VITE_|NODE_OPTIONS$)/.test(key)));
+    !/^(ALLOWED_HOSTS$|CLOUDFLARE_|WRANGLER_|VITE_|NODE_OPTIONS$)/.test(key)));
   Object.assign(childEnv, {
     VERIFY_SHARPNER_RUN: id,
     VERIFY_SHARPNER_SCRATCH: scratch,
-    CLERK_PUBLISHABLE_KEY: vars.CLERK_PUBLISHABLE_KEY,
-    CLERK_SECRET_KEY: vars.CLERK_SECRET_KEY,
-    CLERK_MCP_CLIENT_ID: vars.CLERK_MCP_CLIENT_ID ?? "",
-    CLERK_MCP_CALLBACK_PORT: vars.CLERK_MCP_CALLBACK_PORT ?? "",
-    CLERK_API_KEYS_ENABLED: vars.CLERK_API_KEYS_ENABLED ?? "",
-    ...renderHost,
     CI: "1",
     NO_COLOR: "1",
     FORCE_COLOR: "0",
@@ -308,7 +254,7 @@ async function launch(args) {
     id, runDir, evidence, scratch, port, origin, pid: child.pid, pgid: child.pid,
     unit: devcap ? `devcap-${child.pid}.scope` : null, command: command.join(" "),
     session: `sharpner-verify-${id}`, browserRendering: !options["no-browser-rendering"],
-    email: VERIFY_EMAIL, workspace: VERIFY_ORG, gitHead: gitHead(), startedAt: now(),
+    gitHead: gitHead(), startedAt: now(),
   };
   saveRun(run);
   writeJson(POINTER, { runDir });
@@ -319,10 +265,10 @@ async function launch(args) {
   while (Date.now() < until && !ready) {
     if (!alive(child.pid)) fail(`The server exited during startup. See ${path.join(evidence, "logs", "server.log")}, then run cleanup.`);
     try {
-      const config = await (await fetch(`${origin}/auth/config`)).json();
+      const me = await fetch(`${origin}/api/me`);
       const html = await (await fetch(`${origin}/`)).text();
       const entry = await fetch(`${origin}/src/main.tsx`);
-      ready = config.configured === true && html.includes('id="root"') && entry.ok;
+      ready = me.ok && html.includes('id="root"') && entry.ok;
     } catch { /* not listening yet */ }
     if (!ready) await sleep(1000);
   }
@@ -333,7 +279,7 @@ async function launch(args) {
   printChecks(report);
   writeJson(path.join(evidence, `doctor-launch.json`), report);
   if (report.some((check) => check.status === "fail")) fail("Doctor failed right after launch. Do not drive this instance; run cleanup.");
-  console.log(`\nReady: ${origin}\nRun dir: ${runDir}\nEvidence: ${evidence}\nNext: verify.mjs signin`);
+  console.log(`\nReady: ${origin}\nRun dir: ${runDir}\nEvidence: ${evidence}\nNext: verify.mjs open /`);
 }
 
 async function doctorChecks(run) {
@@ -352,23 +298,18 @@ async function doctorChecks(run) {
   }
 
   try {
-    const response = await fetch(`${run.origin}/auth/config`);
-    const config = await response.json();
-    const problems = [];
-    if (!config.configured) problems.push("Clerk is not configured");
-    if (!/^pk_test_/.test(config.publishableKey ?? "")) problems.push("publishable key is not a development key");
-    if ("appOrigin" in config) problems.push(`appOrigin is ${config.appOrigin}; the client would redirect away from ${run.origin}`);
-    check("origin-guard", problems.length ? "fail" : "pass", problems.length ? problems.join("; ") : `/auth/config has no appOrigin, so the client stays on ${run.origin}; development Clerk key`);
-    check("agent-config", config.mcpClientId ? "pass" : "warn", config.mcpClientId ? `public OAuth client published (callback port ${config.mcpCallbackPort})` : "no public OAuth client; mcp-login cannot run");
+    const me = await (await fetch(`${run.origin}/api/me`)).json();
+    check("app", me.workspace ? "pass" : "fail", me.workspace ? `member "${me.user.name}" in workspace "${me.workspace.name}", ${me.files.length} files` : `GET /api/me returned ${JSON.stringify(me)}`);
+    const foreign = await fetch(`${run.origin}/api/me`, { headers: { origin: "https://example.com" } });
+    check("origin-guard", foreign.status === 403 ? "pass" : "fail", `a request from another website returned ${foreign.status}`);
   } catch (error) {
-    check("origin-guard", "fail", `GET /auth/config failed: ${error.message}`);
+    check("app", "fail", `GET /api/me failed: ${error.message}`);
   }
 
   try {
-    const metadata = await (await fetch(`${run.origin}/.well-known/oauth-protected-resource/mcp`)).json();
-    const challenge = await fetch(`${run.origin}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{}" });
-    const ok = metadata.resource === `${run.origin}/mcp` && challenge.status === 401 && (challenge.headers.get("www-authenticate") ?? "").includes(run.origin);
-    check("mcp-endpoint", ok ? "pass" : "fail", ok ? "MCP resource metadata and 401 challenge name this origin" : `resource=${metadata.resource}, unauthenticated status=${challenge.status}`);
+    const { status, data } = await mcpCall(run, "tools/list", {});
+    const tools = data.result?.tools?.length ?? 0;
+    check("mcp-endpoint", tools ? "pass" : "fail", tools ? `/mcp lists ${tools} tools` : `tools/list returned ${status}`);
   } catch (error) {
     check("mcp-endpoint", "fail", error.message);
   }
@@ -380,7 +321,6 @@ async function doctorChecks(run) {
     const problems = [];
     if (config.routes || config.route) problems.push("routes present");
     if (/"remote"\s*:/.test(text)) problems.push("a binding sets remote");
-    if (/APP_ORIGIN/.test(text)) problems.push("APP_ORIGIN present");
     if ((config.d1_databases ?? []).some((db) => !/^0{8}-/.test(db.database_id))) problems.push("D1 ID is not the local placeholder");
     check("bindings-local", problems.length ? "fail" : "pass", problems.length ? problems.join("; ") : `generated config has no routes or remote bindings; state in ${path.join(run.scratch, "state")}; Browser Rendering ${config.browser ? "local" : "disabled"}`);
   } else check("bindings-local", "fail", `${configFile} is missing`);
@@ -390,27 +330,19 @@ async function doctorChecks(run) {
 
   if (has("agent-browser")) {
     const sessions = spawnSync("agent-browser", ["session", "list"], { encoding: "utf8" }).stdout ?? "";
-    if (!sessions.includes(run.session)) check("browser", "warn", "member browser not started; run signin");
+    if (!sessions.includes(run.session)) check("browser", "warn", "member browser not started; run open /");
     else {
-      const url = redact(currentUrl(run));
-      const local = url && (url.startsWith(run.origin) || /^https:\/\/[^/]+\.(clerk\.)?accounts\.dev\//.test(url) || url === "about:blank");
-      let email = null, sockets = null;
-      // A page that just opened may still be loading Clerk. Wait up to 5s before judging the session.
-      try { email = evaluate(run, "(async () => { for (let i = 0; i < 50 && document.getElementById(\"root\") && !window.Clerk?.loaded; i++) await new Promise((r) => setTimeout(r, 100)); return window.Clerk?.user?.primaryEmailAddress?.emailAddress ?? null; })()"); } catch { /* not on the app */ }
+      const url = currentUrl(run);
+      const local = url && (url.startsWith(run.origin) || url === "about:blank");
+      let sockets = null;
       try { sockets = evaluate(run, SOCKETS_OK); } catch { /* not on a page */ }
-      check("browser", local ? (email === run.email ? "pass" : "warn") : "fail",
-        !local ? `member browser is on ${url}; it must stay on ${run.origin}` : email === run.email ? `member browser signed in as ${email} at ${url}` : `member browser at ${url} is not signed in as ${run.email}; run signin`);
+      check("browser", local ? "pass" : "fail", local ? `member browser at ${url}` : `member browser is on ${url}; it must stay on ${run.origin}`);
       check("browser-sockets", sockets === true ? "pass" : "fail", sockets === true
         ? "WebSocket.OPEN is defined; the canvas can send edits and source requests"
-        : "WebSocket.OPEN is undefined: the browser started without browser-init.js, so frames stay on \"Rendering…\". Run `verify.mjs ab close`, then signin");
+        : "WebSocket.OPEN is undefined: the browser started without browser-init.js, so frames stay on \"Rendering…\". Run `verify.mjs ab close`, then open the page again");
     }
   } else check("browser", "warn", "agent-browser is not installed");
 
-  const tokenFile = path.join(run.scratch, "mcp-token.json");
-  if (fs.existsSync(tokenFile)) {
-    const token = readJson(tokenFile);
-    check("agent", token.expiresAt > Date.now() + 60_000 ? "pass" : "warn", token.expiresAt > Date.now() + 60_000 ? `agent connection valid until ${new Date(token.expiresAt).toISOString()}` : "agent connection expired; run mcp-login");
-  } else check("agent", "warn", "no agent connection; run mcp-login before mcp");
   return checks;
 }
 
@@ -428,70 +360,6 @@ async function doctor() {
 
 function requireHealthy(run) {
   if (!alive(run.pid)) fail(`The server for run ${run.id} is not running. Run cleanup, then launch.`);
-}
-
-async function ensureClerkFixtures(run) {
-  const created = [];
-  let [user] = await clerk("GET", `/users?email_address=${encodeURIComponent(VERIFY_EMAIL)}`);
-  if (!user) {
-    user = await clerk("POST", "/users", {
-      email_address: [VERIFY_EMAIL], first_name: "Sharpner", last_name: "Verify",
-      skip_password_requirement: true, private_metadata: { sharpnerVerify: true },
-    });
-    created.push({ kind: "user", id: user.id, email: VERIFY_EMAIL });
-  }
-  const memberships = await clerk("GET", `/users/${user.id}/organization_memberships?limit=100`);
-  let org = memberships.data.map((m) => m.organization).find((o) => o.name === VERIFY_ORG);
-  if (!org) {
-    org = await clerk("POST", "/organizations", { name: VERIFY_ORG, created_by: user.id, private_metadata: { sharpnerVerify: true } });
-    created.push({ kind: "organization", id: org.id, name: VERIFY_ORG });
-  }
-  const record = { at: now(), userId: user.id, email: VERIFY_EMAIL, organizationId: org.id, organization: VERIFY_ORG, created };
-  writeJson(path.join(run.evidence, "clerk-fixtures.json"), record);
-  return record;
-}
-
-/**
- * Sign the page's Clerk instance in as the verification member with a one-time Backend API
- * sign-in token (strategy "ticket"). Works on the app and on Clerk's Account Portal pages.
- */
-async function ticketSignIn(run, fixtures, organizationId) {
-  await waitFor(run, "window.Clerk && window.Clerk.loaded", { label: "Clerk to load" });
-  const { token } = await clerk("POST", "/sign_in_tokens", { user_id: fixtures.userId, expires_in_seconds: 300 });
-  const org = JSON.stringify(organizationId);
-  const result = evaluate(run, `(async () => {
-    const clerk = window.Clerk;
-    if (clerk.user && clerk.user.primaryEmailAddress?.emailAddress !== ${JSON.stringify(VERIFY_EMAIL)}) await clerk.signOut();
-    if (!clerk.user) {
-      const attempt = await clerk.client.signIn.create({ strategy: "ticket", ticket: ${JSON.stringify(token)} });
-      if (attempt.status !== "complete") return { status: attempt.status };
-      await clerk.setActive(${org} ? { session: attempt.createdSessionId, organization: ${org} } : { session: attempt.createdSessionId });
-    } else if (${org} && clerk.organization?.id !== ${org}) {
-      await clerk.setActive({ organization: ${org} });
-    }
-    return { status: "complete", email: clerk.user?.primaryEmailAddress?.emailAddress, organization: clerk.organization?.name ?? null };
-  })()`);
-  if (result?.status !== "complete") fail(`Clerk sign-in did not complete (status ${result?.status}).`);
-  return result;
-}
-
-async function signin() {
-  const run = loadRun();
-  requireHealthy(run);
-  const fixtures = await ensureClerkFixtures(run);
-  console.log(`Clerk development instance: member ${fixtures.email} (${fixtures.userId}), workspace "${fixtures.organization}" (${fixtures.organizationId})${fixtures.created.length ? `; created ${fixtures.created.map((c) => c.kind).join(", ")}` : ""}`);
-  ab(run, ["open", run.origin], { quiet: true });
-  if (!evaluate(run, SOCKETS_OK)) {
-    // The session was started elsewhere without the init script. Restart it so the script applies.
-    ab(run, ["close"], { quiet: true });
-    ab(run, ["open", run.origin], { quiet: true });
-    if (!evaluate(run, SOCKETS_OK)) fail("WebSocket.OPEN is still undefined in the member browser. Check that agent-browser accepts --init-script.");
-  }
-  const result = await ticketSignIn(run, fixtures, fixtures.organizationId);
-  ab(run, ["open", run.origin], { quiet: true });
-  await waitFor(run, `document.querySelector("h1")?.textContent === "Files"`, { label: "the workspace file grid" });
-  writeJson(path.join(run.evidence, "signin.json"), { at: now(), ...result, url: redact(currentUrl(run)) });
-  console.log(`Signed in as ${result.email} in workspace "${result.organization}". The member browser shows the file grid at ${run.origin}/.`);
 }
 
 async function open(args) {
@@ -526,8 +394,8 @@ async function capture(args) {
   const base = path.join(dir, `${nextIndex(dir)}-${label.replace(/[^\w.-]+/g, "-")}${options.viewer ? "-viewer" : ""}`);
   const shot = ab(run, ["screenshot", `${base}.png`], { viewer: options.viewer, quiet: true });
   const snapshot = ab(run, ["snapshot"], { viewer: options.viewer, quiet: true });
-  const url = redact(currentUrl(run, options.viewer));
-  fs.writeFileSync(`${base}.aria.txt`, `URL: ${url}\nCaptured: ${now()}\n\n${redact(snapshot.stdout)}`);
+  const url = currentUrl(run, options.viewer);
+  fs.writeFileSync(`${base}.aria.txt`, `URL: ${url}\nCaptured: ${now()}\n\n${snapshot.stdout}`);
   if (shot.status !== 0 || !fs.existsSync(`${base}.png`)) fail(`Screenshot failed: ${shot.stderr || shot.stdout}`);
   fs.appendFileSync(path.join(dir, "index.jsonl"), JSON.stringify({ at: now(), label, url, viewer: Boolean(options.viewer), screenshot: `${base}.png`, aria: `${base}.aria.txt` }) + "\n");
   console.log(`${base}.png\n${base}.aria.txt\nURL: ${url}`);
@@ -538,11 +406,9 @@ async function api(args) {
   requireHealthy(run);
   const [method, route, body] = args;
   if (!method || !route?.startsWith("/")) fail("Usage: verify.mjs api <METHOD> </path under /api> [json]");
-  const token = evaluate(run, "window.Clerk?.session ? window.Clerk.session.getToken() : null");
-  if (!token) fail("The member browser has no Clerk session. Run signin.");
   const response = await fetch(`${run.origin}/api${route}`, {
     method: method.toUpperCase(),
-    headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) },
+    headers: body ? { "content-type": "application/json" } : {},
     body: body || undefined,
   });
   const text = await response.text();
@@ -554,91 +420,10 @@ async function api(args) {
   if (!response.ok) process.exitCode = 1;
 }
 
-async function mcpLogin() {
-  const run = loadRun();
-  requireHealthy(run);
-  const vars = devVars();
-  const config = await (await fetch(`${run.origin}/auth/config`)).json();
-  const clientId = config.mcpClientId;
-  const port = config.mcpCallbackPort;
-  if (!clientId || !port) fail("No public OAuth client is configured (CLERK_MCP_CLIENT_ID and CLERK_MCP_CALLBACK_PORT in .dev.vars). See docs/agents.md.");
-  const issuer = clerkIssuer(vars.CLERK_PUBLISHABLE_KEY);
-  const discovery = await (await fetch(`${issuer}/.well-known/oauth-authorization-server`)).json();
-  const verifier = crypto.randomBytes(32).toString("base64url");
-  const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
-  const state = crypto.randomBytes(16).toString("base64url");
-  const redirectUri = `http://127.0.0.1:${port}/callback`;
-
-  let received = null;
-  const server = http.createServer((request, response) => {
-    const url = new URL(request.url, redirectUri);
-    if (url.pathname !== "/callback") { response.writeHead(404).end(); return; }
-    received = Object.fromEntries(url.searchParams);
-    response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Agent connected</title><h1>Agent connected</h1><p>Return to the terminal.</p>");
-  });
-  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(port, "127.0.0.1", resolve); })
-    .catch(() => fail(`Callback port ${port} is busy. Another agent sign-in may be running; retry when it finishes.`));
-  try {
-    const authorize = new URL(discovery.authorization_endpoint);
-    Object.entries({ response_type: "code", client_id: clientId, redirect_uri: redirectUri, scope: "openid profile email", state, code_challenge: challenge, code_challenge_method: "S256" })
-      .forEach(([key, value]) => authorize.searchParams.set(key, value));
-    ab(run, ["open", authorize.href], { quiet: true });
-    // Clerk's Account Portal (*.accounts.dev) keeps its own development-browser session, so the
-    // member signs in there once, then approves the "Sharpner Claude Code wants to access" screen.
-    const until = Date.now() + 120_000;
-    let signedIn = false, consented = false;
-    while (!received && Date.now() < until) {
-      await sleep(1000);
-      if (received) break;
-      const url = new URL(currentUrl(run) ?? "about:blank");
-      if (!/\.accounts\.dev$/.test(url.hostname)) continue;
-      if (url.pathname.startsWith("/sign-in") && !signedIn) {
-        await ticketSignIn(run, await ensureClerkFixtures(run), null);
-        signedIn = true;
-        const next = url.searchParams.get("redirect_url");
-        if (next && /\.accounts\.dev$/.test(new URL(next).hostname)) ab(run, ["open", next], { quiet: true });
-        console.log("Signed in on Clerk's Account Portal.");
-      } else if (url.pathname.startsWith("/oauth-consent") && !consented) {
-        const clicked = evaluate(run, `(() => {
-          const allow = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Allow");
-          if (!allow) return false;
-          allow.click();
-          return true;
-        })()`);
-        if (clicked) { consented = true; console.log('Approved Clerk consent ("Allow").'); }
-      }
-    }
-    if (!received) {
-      await capture(["mcp-login", "oauth-stuck"]).catch(() => {});
-      fail(`OAuth approval did not reach ${redirectUri} within 120s. Last URL: ${redact(currentUrl(run))}. See evidence/mcp-login.`);
-    }
-    if (received.error) fail(`Clerk returned ${received.error}: ${received.error_description ?? ""}`);
-    if (received.state !== state) fail("OAuth state mismatch; discard this attempt.");
-    const response = await fetch(discovery.token_endpoint, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ grant_type: "authorization_code", code: received.code, redirect_uri: redirectUri, client_id: clientId, code_verifier: verifier }),
-    });
-    const token = await response.json();
-    if (!response.ok || !token.access_token) fail(`Token exchange failed with ${response.status}: ${token.error ?? ""} ${token.error_description ?? ""}`);
-    const expiresAt = Date.now() + (token.expires_in ?? 3600) * 1000;
-    writeJson(path.join(run.scratch, "mcp-token.json"), { accessToken: token.access_token, refreshToken: token.refresh_token ?? null, expiresAt, scope: token.scope, clientId, revocation: discovery.revocation_endpoint }, 0o600);
-    writeJson(path.join(run.evidence, "mcp-login.json"), { at: now(), clientId, redirectUri, scope: token.scope, tokenType: token.token_type, expiresAt: new Date(expiresAt).toISOString() });
-    console.log(`Agent connected through Clerk OAuth as ${run.email}; the connection is valid until ${new Date(expiresAt).toISOString()}.`);
-    ab(run, ["open", run.origin], { quiet: true });
-  } finally {
-    server.close();
-  }
-}
-
 async function mcpCall(run, method, params) {
-  const tokenFile = path.join(run.scratch, "mcp-token.json");
-  if (!fs.existsSync(tokenFile)) fail("No agent connection. Run `verify.mjs mcp-login` first.");
-  const { accessToken, expiresAt } = readJson(tokenFile);
-  if (expiresAt < Date.now()) fail("The agent connection expired. Run `verify.mjs mcp-login` again.");
   const response = await fetch(`${run.origin}/mcp`, {
     method: "POST",
-    headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
     body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method, params }),
   });
   const text = await response.text();
@@ -704,15 +489,6 @@ async function cleanup(args) {
     }
   }
 
-  const tokenFile = path.join(run.scratch, "mcp-token.json");
-  if (fs.existsSync(tokenFile)) {
-    const token = readJson(tokenFile);
-    try {
-      const response = await fetch(token.revocation, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: token.accessToken, client_id: token.clientId }) });
-      step("agent-connection", `access token revocation returned ${response.status}`);
-    } catch (error) { step("agent-connection", `access token revocation failed: ${error.message}`); }
-  }
-
   if (alive(run.pgid)) {
     try { process.kill(-run.pgid, "SIGTERM"); step("server", `sent SIGTERM to process group ${run.pgid}`); } catch (error) { step("server", error.message); }
     for (let i = 0; i < 30 && alive(run.pgid); i++) await sleep(500);
@@ -753,9 +529,9 @@ async function cleanup(args) {
 
 const [command, ...args] = process.argv.slice(2);
 const commands = {
-  launch: () => launch(args), doctor, signin, open: () => open(args),
+  launch: () => launch(args), doctor, open: () => open(args),
   ab: () => passthrough(args, false), viewer: () => passthrough(args, true),
-  capture: () => capture(args), api: () => api(args), "mcp-login": mcpLogin, mcp: () => mcp(args),
+  capture: () => capture(args), api: () => api(args), mcp: () => mcp(args),
   status, cleanup: () => cleanup(args),
 };
 if (!command || command === "help" || command === "--help" || !commands[command]) {

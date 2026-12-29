@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ authenticate: vi.fn(), fileFor: vi.fn(), comment: vi.fn(), create: vi.fn(), reply: vi.fn(), resolve: vi.fn(),
+const mocks = vi.hoisted(() => ({ fileFor: vi.fn(), comment: vi.fn(), create: vi.fn(), reply: vi.fn(), resolve: vi.fn(),
   commentLocation: vi.fn(), approve: vi.fn(), resolveMentions: vi.fn(), deliverMentions: vi.fn(), workspaceMembers: vi.fn(), listNotifications: vi.fn(), markRead: vi.fn(),
   workspaceFor: vi.fn(), deleteThread: vi.fn(), deleteReply: vi.fn(), forgetMentions: vi.fn() }));
 vi.mock("./notifications", async (original) => ({ ...await original<typeof import("./notifications")>(),
   resolveMentions: mocks.resolveMentions, deliverMentions: mocks.deliverMentions, workspaceMembers: mocks.workspaceMembers,
   listNotifications: mocks.listNotifications, markNotificationsRead: mocks.markRead, forgetMentions: mocks.forgetMentions }));
-vi.mock("./auth", async (original) => ({ ...await original<typeof import("./auth")>(), authenticate: mocks.authenticate }));
+vi.mock("./member", () => ({ MEMBER: { id: "alice", login: "alice", name: "Alice", avatar_url: null } }));
 vi.mock("./data", async (original) => ({ ...await original<typeof import("./data")>(), fileFor: mocks.fileFor, workspaceFor: mocks.workspaceFor,
   room: () => ({ commentLocation: mocks.commentLocation, comment: mocks.comment, createComment: mocks.create, replyComment: mocks.reply, resolveComment: mocks.resolve,
     deleteComment: mocks.deleteThread, deleteCommentReply: mocks.deleteReply, approve: mocks.approve }),
@@ -19,18 +19,17 @@ import app from "./index";
 const user = { id: "alice", login: "alice", name: "Alice", avatar_url: null };
 const actor = { id: user.id, name: user.name, avatar: user.avatar_url };
 const anchor = { pageId: "page", nodeId: "screen", x: 12, y: 20 };
-const env = {} as Env;
+const env = { ALLOWED_HOSTS: "sharpner.example" } as unknown as Env;
 const jobs: Promise<unknown>[] = [];
 const ctx = { waitUntil: (job: Promise<unknown>) => { jobs.push(job); }, passThroughOnException() {}, props: {} } as unknown as ExecutionContext;
 const api = (path: string, method = "GET", body?: unknown) => app.request(`https://sharpner.example/api${path}`, {
-  method, headers: { authorization: "Bearer session", "content-type": "application/json" },
+  method, headers: { "content-type": "application/json" },
   ...(body === undefined || method === "GET" ? {} : { body: JSON.stringify(body) }),
 }, env, ctx);
 const request = (path: string, method = "GET", body?: unknown) => api(`/files/file/comments${path}`, method, body);
 
 beforeEach(() => {
   vi.resetAllMocks();
-  mocks.authenticate.mockResolvedValue({ user });
   jobs.length = 0;
   mocks.fileFor.mockResolvedValue({ id: "file", name: "App", workspace_id: "acme" });
   mocks.resolveMentions.mockResolvedValue([]);
@@ -54,13 +53,6 @@ describe("member comment routes", () => {
     expect((await request(path!, method!, { anchor, body: "Feedback", resolved: true })).status).toBe(404);
     for (const fn of [mocks.comment, mocks.create, mocks.reply, mocks.resolve]) expect(fn).not.toHaveBeenCalled();
     expect(mocks.fileFor).toHaveBeenCalledWith(env, user.id, "file");
-  });
-
-  it("refuses unauthenticated reads and writes", async () => {
-    mocks.authenticate.mockResolvedValue(null);
-    expect((await request("/thread")).status).toBe(401);
-    expect((await request("", "POST", { anchor, body: "Feedback" })).status).toBe(401);
-    expect(mocks.fileFor).not.toHaveBeenCalled();
   });
 
   it.each([{ body: "" }, { body: "a".repeat(5001) }, { body: "Feedback", anchor: { ...anchor, x: "12" } }])("validates feedback before writing", async (patch) => {
@@ -138,7 +130,7 @@ describe("mentions", () => {
     expect(mocks.create).toHaveBeenCalledWith("file", anchor, "@Bob look", actor, [{ id: "bob", name: "Bob", avatar: null }]);
     expect(jobs).toHaveLength(1);
     expect(mocks.deliverMentions).toHaveBeenCalledWith(env, {
-      workspaceId: "acme", file: expect.objectContaining({ id: "file", name: "App" }), origin: "https://sharpner.example",
+      workspaceId: "acme", file: expect.objectContaining({ id: "file", name: "App" }),
       thread: { id: "thread", number: 3, pageId: "page" }, message: posted.messages[0],
     }, [bob], expect.any(Function));
   });
@@ -177,11 +169,8 @@ describe("notification inbox", () => {
     expect(mocks.markRead).toHaveBeenCalledWith(env, "alice", { threadId: "thread" });
   });
 
-  it("refuses anonymous requests and malformed read targets", async () => {
+  it("refuses malformed read targets", async () => {
     expect((await api("/notifications/read", "POST", { ids: "all" })).status).toBe(400);
-    mocks.authenticate.mockResolvedValue(null);
-    expect((await api("/notifications")).status).toBe(401);
-    expect(mocks.listNotifications).not.toHaveBeenCalled();
     expect(mocks.markRead).not.toHaveBeenCalled();
   });
 });
@@ -200,13 +189,11 @@ describe("member approval route", () => {
     expect(mocks.approve).toHaveBeenLastCalledWith("file", ["screen"], false, actor);
   });
 
-  it("rejects non-members, signed-out requests and malformed bodies without touching the file", async () => {
+  it("rejects non-members and malformed bodies without touching the file", async () => {
     mocks.fileFor.mockResolvedValue(null);
     expect((await approve({ approved: true })).status).toBe(404);
     mocks.fileFor.mockResolvedValue({ id: "file", name: "App", workspace_id: "acme" });
     expect((await approve({ approved: "yes" })).status).toBe(400);
-    mocks.authenticate.mockResolvedValue(null);
-    expect((await approve({ approved: true })).status).toBe(401);
     expect(mocks.approve).not.toHaveBeenCalled();
   });
 

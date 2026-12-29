@@ -53,7 +53,8 @@ pnpm exec wrangler secret put RENDER_HOST_TOKEN < token
 ```
 
 Set `RENDER_HOST_WORKSPACES` in `wrangler.jsonc`'s `vars` to the workspace ids to serve, comma separated, or `*`
-for every workspace, and deploy. Without the token the socket route does not exist; without the variable no file
+for every workspace (this fork has one, `workspace`), and deploy. If a login such as Cloudflare Access is in front of
+the deployment, let `/api/render-host/socket` past it: the token protects that route. Without the token the socket route does not exist; without the variable no file
 is sent to a host.
 
 On the machine (podman 5 with pasta, rootless):

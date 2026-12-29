@@ -43,7 +43,7 @@ function subscribe(listener: () => void) {
   };
 }
 
-/** The signed-in member's mention inbox, polled while any view shows it. */
+/** The member's mention inbox, polled while any view shows it. */
 export const useNotifications = () => useSyncExternalStore(subscribe, () => state);
 
 /** Mark read here at once, then on the server: the listed ids, a thread's notifications, or everything. */

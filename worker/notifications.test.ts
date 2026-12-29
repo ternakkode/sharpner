@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { deliverMentions, forgetMentions, listNotifications, markNotificationsRead, mentionEmail, resolveMentions, workspaceMembers, type MentionEvent } from "./notifications";
+import { deliverMentions, forgetMentions, listNotifications, markNotificationsRead, resolveMentions, workspaceMembers, type MentionEvent } from "./notifications";
 import type { Actor } from "../shared/types";
 
 /** D1's small async surface over real SQLite. */
@@ -16,22 +16,20 @@ class Statement {
 const databases: DatabaseSync[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-/** Alice, Bob and Dana share Acme; Carol works alone in Solo; Eve was never linked to Clerk. */
+/** Alice, Bob and Dana share Acme; Carol works alone in Solo. */
 function fixture(vars: Partial<Env> = {}) {
   const db = new DatabaseSync(":memory:");
   databases.push(db);
   db.exec("PRAGMA foreign_keys = ON");
-  for (const name of ["0001_init.sql", "0002_clerk_accounts.sql", "0003_file_share_links.sql", "0004_agent_friction.sql", "0005_mention_notifications.sql", "0006_notification_messages.sql"]) {
+  for (const name of ["0001_init.sql", "0002_clerk_accounts.sql", "0003_file_share_links.sql", "0004_agent_friction.sql", "0005_mention_notifications.sql", "0006_notification_messages.sql", "0007_single_member.sql"]) {
     db.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
   }
   db.exec(`
-    INSERT INTO users (id, login, name, email, created_at, clerk_user_id) VALUES
-      ('alice', 'alice', 'Alice', 'alice@example.com', 0, 'c_alice'), ('bob', 'bob', 'Bob', 'bob@example.com', 0, 'c_bob'),
-      ('dana', 'dana', 'Dana', NULL, 0, 'c_dana'), ('carol', 'carol', 'Carol', 'carol@example.com', 0, 'c_carol');
-    INSERT INTO users (id, login, name, created_at) VALUES ('eve', 'eve', 'Eve', 0);
+    INSERT INTO users (id, login, name, created_at) VALUES
+      ('alice', 'alice', 'Alice', 0), ('bob', 'bob', 'Bob', 0),
+      ('dana', 'dana', 'Dana', 0), ('carol', 'carol', 'Carol', 0);
     INSERT INTO workspaces (id, name, created_at) VALUES ('acme', 'Acme', 0), ('solo', 'Solo', 0);
-    INSERT INTO members VALUES ('acme', 'alice', 'owner', 0), ('acme', 'bob', 'member', 0), ('acme', 'dana', 'member', 0),
-      ('acme', 'eve', 'member', 0), ('solo', 'carol', 'owner', 0);
+    INSERT INTO members VALUES ('acme', 'alice', 'owner', 0), ('acme', 'bob', 'member', 0), ('acme', 'dana', 'member', 0), ('solo', 'carol', 'owner', 0);
     INSERT INTO files (id, workspace_id, name, created_by, created_at, updated_at) VALUES ('app', 'acme', 'App', 'alice', 0, 0);
   `);
   const env = { ...vars, DB: {
@@ -43,13 +41,13 @@ function fixture(vars: Partial<Env> = {}) {
 
 const alice: Actor = { id: "alice", name: "Alice", avatar: null };
 const event = (author: Actor = alice, body = "@Bob can you check the <b>spacing</b>?"): Omit<MentionEvent, "location"> => ({
-  workspaceId: "acme", file: { id: "app", name: "App" }, origin: "https://sharpner.example",
+  workspaceId: "acme", file: { id: "app", name: "App" },
   thread: { id: "thread", number: 7, pageId: "page" }, message: { id: "m1", author, body, createdAt: 50 },
 });
 const locate = async () => "Checkout · Cart";
 
 describe("mention recipients", () => {
-  it("lists linked workspace members for suggestions", async () => {
+  it("lists workspace members for suggestions", async () => {
     const { env } = fixture();
     expect((await workspaceMembers(env, "acme")).map((m) => m.id)).toEqual(["alice", "bob", "dana"]);
   });
@@ -60,10 +58,10 @@ describe("mention recipients", () => {
     expect((await workspaceMembers(env, "acme")).map((m) => [m.id, m.login])).toEqual([["alice", "alice"], ["bob", null], ["dana", "dana"]]);
   });
 
-  it("keeps only current, linked members of the file's workspace", async () => {
+  it("keeps only current members of the file's workspace", async () => {
     const { env } = fixture();
-    const found = await resolveMentions(env, "acme", ["bob", "carol", "eve", "ghost", "bob"]);
-    expect(found).toEqual([{ id: "bob", name: "Bob", avatar: null, email: "bob@example.com" }]);
+    const found = await resolveMentions(env, "acme", ["bob", "carol", "ghost", "bob"]);
+    expect(found).toEqual([{ id: "bob", name: "Bob", avatar: null }]);
     expect(await resolveMentions(env, "acme", undefined)).toEqual([]);
   });
 });
@@ -129,39 +127,5 @@ describe("mention notifications", () => {
     expect((await listNotifications(env, "bob")).notifications.map((n) => n.excerpt)).toEqual(["@Bob can you check the <b>spacing</b>?", "@Bob can you check the <b>spacing</b>?"]);
     await forgetMentions(env, "app", "thread");
     expect((await listNotifications(env, "bob")).notifications.map((n) => n.threadId)).toEqual(["other"]);
-  });
-});
-
-describe("mention email", () => {
-  it("is skipped unless Resend is configured", async () => {
-    const fetch = vi.fn();
-    vi.stubGlobal("fetch", fetch);
-    const { env } = fixture({ RESEND_API_KEY: "key" });
-    await deliverMentions(env, event(), await resolveMentions(env, "acme", ["bob"]), locate);
-    expect(fetch).not.toHaveBeenCalled();
-    expect((await listNotifications(env, "bob")).unread).toBe(1);
-  });
-
-  it("emails tagged members who have an address, and keeps the inbox entry when sending fails", async () => {
-    const fetch = vi.fn(async () => new Response("{}", { status: 500 }));
-    vi.stubGlobal("fetch", fetch);
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { env } = fixture({ RESEND_API_KEY: "key", EMAIL_FROM: "Sharpner <notify@example.com>" });
-    await deliverMentions(env, event(), await resolveMentions(env, "acme", ["bob", "dana"]), locate);
-    expect(fetch).toHaveBeenCalledTimes(1);
-    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("https://api.resend.com/emails");
-    expect(new Headers(init.headers).get("authorization")).toBe("Bearer key");
-    expect(JSON.parse(init.body as string)).toMatchObject({ from: "Sharpner <notify@example.com>", to: ["bob@example.com"], subject: "Alice mentioned you in App" });
-    expect((await listNotifications(env, "dana")).unread).toBe(1);
-    expect(console.warn).toHaveBeenCalled();
-  });
-
-  it("says why the member was tagged, links to the thread and escapes the comment", () => {
-    const email = mentionEmail({ ...event(), location: "Checkout · Cart" });
-    expect(email.text).toContain("Alice mentioned you in comment #7 on Checkout · Cart in App:\n\n@Bob can you check the <b>spacing</b>?");
-    expect(email.text).toContain("https://sharpner.example/f/app?page=page&comment=thread");
-    expect(email.html).toContain("&#60;b&#62;spacing&#60;/b&#62;");
-    expect(email.html).not.toContain("<b>");
   });
 });

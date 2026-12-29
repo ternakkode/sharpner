@@ -1,23 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Actor, CommentDetail, CommentThread } from "../shared/types";
 
-const mocks = vi.hoisted(() => ({ authenticate: vi.fn(), fileFor: vi.fn(), comments: vi.fn(), comment: vi.fn(), create: vi.fn(), reply: vi.fn(), resolve: vi.fn(),
+const mocks = vi.hoisted(() => ({ fileFor: vi.fn(), comments: vi.fn(), comment: vi.fn(), create: vi.fn(), reply: vi.fn(), resolve: vi.fn(),
   resolveMentions: vi.fn(), deliverMentions: vi.fn(), commentLocation: vi.fn() }));
 vi.mock("./notifications", async (original) => ({ ...await original<typeof import("./notifications")>(),
   resolveMentions: mocks.resolveMentions, deliverMentions: mocks.deliverMentions }));
-vi.mock("./auth", async (original) => ({ ...await original<typeof import("./auth")>(), authenticate: mocks.authenticate }));
+vi.mock("./member", () => ({ MEMBER: { id: "alice", login: "alice", name: "Alice", avatar_url: null } }));
 vi.mock("./data", async (original) => ({ ...await original<typeof import("./data")>(), fileFor: mocks.fileFor,
   room: () => ({ commentLocation: mocks.commentLocation, comments: mocks.comments, comment: mocks.comment, createComment: mocks.create, replyComment: mocks.reply, resolveComment: mocks.resolve,
     pages: async () => [{ id: "page", name: "Screens", sort: 0 }], nodes: async () => [] }),
 }));
 import { mcp } from "./mcp";
 
-const user = { id: "alice", login: "alice", name: "Alice", avatar_url: null };
 const actor: Actor = { id: "alice", name: "Alice's agent", avatar: null, agent: true };
 const anchor = { pageId: "page", nodeId: null, x: 12, y: 20 };
 const thread: CommentThread = { id: "thread", number: 1, anchor, firstMessage: { id: "message", author: { ...actor, agent: false, name: "Alice" }, body: "Please fix this", createdAt: 10 }, messageCount: 1, createdAt: 10, updatedAt: 10, resolvedAt: null, resolvedBy: null, revision: 1 };
 const detail: CommentDetail = { ...thread, messages: [thread.firstMessage] };
-let scopes: string[];
 
 async function rpc(method: string, params: unknown) {
   const response = await mcp.request("https://sharpner.example/", { method: "POST",
@@ -29,8 +27,7 @@ async function rpc(method: string, params: unknown) {
 const call = (name: string, args: unknown) => rpc("tools/call", { name, arguments: args });
 
 beforeEach(() => {
-  vi.resetAllMocks(); scopes = ["sharpner:read", "sharpner:write"];
-  mocks.authenticate.mockImplementation(async () => ({ user, method: "oauth", scopes }));
+  vi.resetAllMocks();
   mocks.fileFor.mockResolvedValue({ id: "file", name: "App", workspace_id: "acme" });
   mocks.resolveMentions.mockResolvedValue([]);
   mocks.comments.mockResolvedValue([thread]); mocks.comment.mockResolvedValue(detail);
@@ -70,20 +67,9 @@ describe("agent comment tools", () => {
     expect(mocks.resolveMentions).toHaveBeenCalledWith(expect.anything(), "acme", ["bob", "stranger"]);
     expect(mocks.reply).toHaveBeenCalledWith("file", "thread", "@Bob please review", actor, [{ id: "bob", name: "Bob", avatar: null }]);
     expect(mocks.deliverMentions).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      workspaceId: "acme", file: expect.objectContaining({ id: "file", name: "App" }), origin: "https://sharpner.example",
+      workspaceId: "acme", file: expect.objectContaining({ id: "file", name: "App" }),
       thread: { id: "thread", number: 1, pageId: "page" }, message: detail.messages.at(-1),
     }), [bob], expect.any(Function));
-  });
-
-  it("allows read-only connections to read feedback and blocks every comment mutation", async () => {
-    scopes = ["sharpner:read"];
-    expect((await call("list_comments", { fileId: "file" })).result?.isError).not.toBe(true);
-    for (const [name, args] of [
-      ["add_comment", { fileId: "file", anchor, body: "Feedback" }],
-      ["reply_to_comment", { fileId: "file", threadId: "thread", body: "Feedback" }],
-      ["resolve_comment", { fileId: "file", threadId: "thread", resolved: true }],
-    ] as const) expect((await call(name, args)).result?.isError).toBe(true);
-    for (const fn of [mocks.create, mocks.reply, mocks.resolve]) expect(fn).not.toHaveBeenCalled();
   });
 
   it("never reads or mutates feedback in an inaccessible file", async () => {

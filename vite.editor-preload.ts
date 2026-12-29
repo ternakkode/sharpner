@@ -35,7 +35,7 @@ export function editorPreload(): Plugin {
   }
 }`;
         // A classic script after Vite's stylesheet waits for that stylesheet before executing.
-        // Insert before it, keeping the earlier auth bootstrap first. Skip tag-like text in scripts,
+        // Insert before it. Skip tag-like text in scripts,
         // styles and comments; fall back to the end of the head when the build emits no stylesheet.
         const headEnd = html.search(/<\/head\s*>/i);
         const head = headEnd < 0 ? html : html.slice(0, headEnd);

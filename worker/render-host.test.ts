@@ -86,7 +86,7 @@ describe("render host settings", () => {
 });
 
 describe("render host socket route", () => {
-  const request = (headers: Record<string, string>, env: Partial<Env>) => app.request("https://sharpner.example/api/render-host/socket", { headers }, env as Env);
+  const request = (headers: Record<string, string>, env: Partial<Env>) => app.request("http://localhost/api/render-host/socket", { headers }, env as Env);
   const forwarded = vi.fn(async () => new Response("parked"));
   const env = { RENDER_HOST_TOKEN: "secret", THUMBNAIL_QUEUE: { idFromName: () => "global", get: () => ({ fetch: forwarded }) } } as unknown as Partial<Env>;
 
@@ -94,7 +94,7 @@ describe("render host socket route", () => {
     const upgrade = { upgrade: "websocket" };
     expect((await request({ ...upgrade }, env)).status).toBe(404);
     expect((await request({ ...upgrade, authorization: "Bearer wrong" }, env)).status).toBe(404);
-    expect((await request({ ...upgrade, authorization: "Bearer secret", origin: "https://sharpner.example" }, env)).status).toBe(404);
+    expect((await request({ ...upgrade, authorization: "Bearer secret", origin: "http://localhost" }, env)).status).toBe(404);
     expect((await request({ authorization: "Bearer secret" }, env)).status).toBe(426);
     // A deployment without a token has no such route.
     expect((await request({ ...upgrade, authorization: "Bearer secret" }, { ...env, RENDER_HOST_TOKEN: undefined })).status).toBe(404);

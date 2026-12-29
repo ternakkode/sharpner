@@ -1,24 +1,11 @@
 # Connect this agent to Sharpner
 
-Sharpner is a shared design canvas with a remote MCP server.
-Configure the current agent's MCP client. Guide the member through sign-in.
-
-## Discover this deployment
-
-Fetch `/auth/config` from this document's origin. Use `appOrigin` if present.
+Sharpner is a shared design canvas with an MCP server.
+Configure the current agent's MCP client. There is no sign-in, key or other credential.
 
 - Server name: `sharpner`
 - Transport: Streamable HTTP
-- MCP endpoint: `<origin>/mcp`
-- Protected-resource metadata: `<origin>/.well-known/oauth-protected-resource/mcp`
-- OAuth issuer: `authorization_servers` in that metadata.
-- Public client details: `mcpClientId` and `mcpCallbackPort` from `/auth/config`.
-
-Sharpner requests `openid profile email offline_access`.
-Authentication uses authorization code with PKCE and browser consent.
-The public client needs no secret. Its registered callbacks are
-`http://localhost:<mcpCallbackPort>/callback` and
-`http://127.0.0.1:<mcpCallbackPort>/callback`.
+- MCP endpoint: `<origin>/mcp`, where `<origin>` is this document's origin
 
 ## Configure the current client
 
@@ -26,77 +13,36 @@ Identify the client from its tools, CLI help, or official docs.
 Use its supported MCP settings. Preserve existing servers.
 For a UI you cannot operate, give the member the exact fields to enter.
 
-Use native remote MCP when it supports the registered public client and callback.
-Register the server, then start authentication. Registration alone does not sign in.
-
-For Claude Code, run this command with the values from `/auth/config`:
+For Claude Code, run:
 
 ```sh
-claude mcp add --transport http --client-id <mcpClientId> --callback-port <mcpCallbackPort> sharpner <origin>/mcp
+claude mcp add --transport http sharpner <origin>/mcp
 ```
 
-If the project configures Sharpner in `.mcp.json` instead, add
-`"oauth": {"clientId": "<mcpClientId>", "callbackPort": <mcpCallbackPort>}` to its `sharpner` entry.
-Then run `claude mcp login sharpner`, or use `/mcp` → `sharpner` → **Authenticate**.
-
-Without `--client-id`, Claude Code sends its own client metadata URL.
-That works only if the deployment owner approved the URL in Clerk.
-If not, Clerk shows `invalid_client`: "The Client ID Metadata Document could not be resolved."
-To recover, run `claude mcp remove sharpner`, add the server with the command above, and authenticate again.
-If the server exists in more than one scope, `remove` needs `-s local`, `-s project`, or `-s user`.
-
-## Fallback for clients that can launch local MCP servers
-
-If native OAuth cannot use the registered callback, use the
-[mcp-remote bridge](https://github.com/punkpeye/mcp-remote).
-It handles OAuth locally and exposes the remote tools over stdio.
-It requires Node.js and `npx`.
-
-Use the client's documented settings format. Replace placeholders with deployment values.
-Keep each `args` element as a separate argument.
+For a client that reads JSON settings, use its documented format, for example:
 
 ```json
-{
-  "mcpServers": {
-    "sharpner": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote@0.15.2",
-        "<origin>/mcp",
-        "<mcpCallbackPort>",
-        "--callback-path",
-        "/callback",
-        "--static-oauth-client-info",
-        "{\"client_id\":\"<mcpClientId>\"}",
-        "--transport",
-        "http-only"
-      ]
-    }
-  }
-}
+{ "mcpServers": { "sharpner": { "type": "http", "url": "<origin>/mcp" } } }
 ```
 
-The port and `/callback` path must match the registration.
-Do not use the bridge's default `/oauth/callback` path or a random port.
+Explain any required reload or restart.
 
-## Complete authentication
+## When the agent runs on another machine
 
-Start the client's authentication flow. Let the member sign in and approve access.
-Keep credentials in the client's OAuth store. Explain any required reload or restart.
+`localhost` is the agent's own machine. If Sharpner runs elsewhere, forward its port
+and keep the command running. Then use `http://localhost:5199/mcp`:
 
-For SSH or headless sessions, use browser handoff or loopback port forwarding.
-The browser's localhost might not reach the agent's machine.
-If native OAuth and the bridge cannot work, explain the required client or callback support.
-The server URL alone does not authorize unknown OAuth clients.
+```sh
+ssh -L 5199:127.0.0.1:5199 <server>
+```
 
-If public client details are null, ask the deployment owner to register a public client.
-The owner can also approve the client's metadata URL in Clerk.
+A `403` that names `ALLOWED_HOSTS` means Sharpner does not answer to the host in the URL.
+Use the forwarded port, or ask the person who runs Sharpner to add the host.
 
 ## Verify before declaring success
 
 List the server's tools. Call `get_app_state`.
-Report accessible workspaces, changed settings, and steps the member must complete.
+Report the files it lists, changed settings, and steps the member must complete.
 Saved settings alone do not prove a connection.
 Do not create or modify designs during setup.
 

@@ -8,15 +8,57 @@
 
 Give your agent room to design. Browse the result, select screens to point your
 agent at, and comment on an infinite canvas. Only agents change the canvas. The designs are HTML, the changes are live,
-and the whole app runs on Cloudflare.
+and the whole app runs on your own machine.
 
-[Open Sharpner](https://sharpner.app) · [Run locally](CONTRIBUTING.md#run-locally) · [Connect an agent](docs/agents.md) · [Contribute](CONTRIBUTING.md)
+[Run it](#run-it) · [Connect an agent](docs/agents.md) · [Contribute](CONTRIBUTING.md) · [Original project](https://github.com/Royal-lobster/sharpner)
 
 </div>
 
+> **This is a fork without sign-in.** [Sharpner](https://github.com/Royal-lobster/sharpner)
+> is made by Royal-lobster, and the hosted app at sharpner.app is theirs, not this fork.
+> Here there are no accounts: everyone who reaches the app, and every agent, can read
+> and change every design. Run it on your own machine and keep it off the open internet.
+
+## Run it
+
+You need Node.js 24 or newer and pnpm 11.17.0. You need no Cloudflare account and no keys.
+
+```sh
+pnpm install --frozen-lockfile
+cp wrangler.example.jsonc wrangler.jsonc
+pnpm start
+```
+
+Open <http://localhost:5199>. The app listens on this machine only.
+
+**On Linux,** previews and agent screenshots need a browser that the app downloads on first
+use. It exists for Intel and AMD (x86-64) only, needs the usual browser packages
+(`npx playwright install-deps chromium` on Debian and Ubuntu), and must not run as root.
+Everything else works without it.
+
+**Back up your designs.** They live in `.wrangler/state` in this checkout, and that is
+the only copy. Stop the app, then copy the folder. Deleting the checkout, or running
+`git clean -dfx` in it, deletes the designs too.
+
+**From another computer,** forward the port over SSH, then open <http://localhost:5199> there:
+
+```sh
+ssh -L 5199:127.0.0.1:5199 <server>
+```
+
+On a private network such as Tailscale, you can listen on the machine's private address
+instead. `ALLOWED_HOSTS` holds the names, comma separated, that you open the app with:
+
+```sh
+ALLOWED_HOSTS=<name> pnpm start --host <private address>
+```
+
+Everyone on that network can then read and change every design. Never put the app on the
+open internet.
+
 ## The design loop
 
-1. Create a file in your workspace and connect a coding agent over MCP.
+1. Create a file and connect a coding agent over MCP.
 2. Ask it to explore a screen, a flow, or a design system.
 3. Pan around the canvas, compare directions, and pin comments where something needs attention.
 4. The agent edits the same file. Your team sees the changes as they happen.
@@ -32,17 +74,18 @@ Agents write the designs and inspect their rendered screenshots.
 - **Sections that breathe.** Screens flow into rows, catalogs and other groups
   tile into balanced columns, and content height changes reflow the layout. Agents
   arrange pages by order and grouping, so nothing overlaps.
-- **A workspace for the team.** Searchable files with preview cards, live cursors,
-  an active-member avatar stack, shared selections, and a visible indication of
-  what an agent is working on.
+- **One shared workspace.** Searchable files with preview cards, live cursors,
+  shared selections, and a visible indication of what an agent is working on.
+  Everyone appears under one name, Designer.
 - **Feedback that agents can act on.** Pin comments to designs, discuss them in
   threads, then ask an agent to address the feedback and resolve it when fixed.
 - **Design systems that carry through.** Define tokens and reusable components
   once. Link another file as a library to share them across designs. Turn off
   **Show components** in the file menu to see only screens outside the Design
   System page. The setting applies only to your browser.
-- **A link for the review.** Share a live, view-only canvas without requiring an
-  account. File and review links include the current page and selection, so your
+- **A link for the review.** Share a live, view-only canvas. The link keeps the
+  view simple; it does not stop somebody who can reach it from opening the app
+  itself. File and review links include the current page and selection, so your
   team opens directly on the designs you selected. Revoke the review link when
   the review is done.
 - **Built for the overview.** Small designs use cached previews; large designs
@@ -76,36 +119,32 @@ Reset and Stop controls; temporary input stays local. Read about
 ## Bring your agent
 
 Open **Connect an agent**, copy the setup prompt, and paste it into your coding
-agent. It configures the connection for its client, guides you through browser
-sign-in, and verifies workspace access. **Manual setup** keeps the endpoint and
-client commands available.
+agent. It configures the connection for its client and checks it. For Claude Code,
+this is the whole setup:
 
-The public [setup guide](https://sharpner.app/agent-setup.md) covers native remote
-MCP and a local bridge for clients that can launch stdio servers.
+```sh
+claude mcp add --transport http sharpner http://localhost:5199/mcp
+```
 
-Clerk handles sign-in and OAuth consent. Every agent acts as a workspace member
-and uses that member's access. The [agent guide](docs/agents.md) covers client
-setup, discovery, optional agent keys, and the complete tool list.
+An agent needs no credentials. The [agent guide](docs/agents.md) covers other
+clients, agents on another machine, and the complete tool list.
 
 ## One Worker, a few useful parts
 
 | Part | What it does |
 | --- | --- |
 | React, Vite, shadcn/ui | The workspace and canvas interface |
-| Cloudflare Workers + Hono | App delivery, HTTP routes, and remote MCP |
+| Cloudflare Workers + Hono | App delivery, HTTP routes, and MCP |
 | Durable Objects + SQLite | One realtime room and document store per file |
 | D1 + R2 | Workspace metadata, uploads, and previews |
 | Browser Rendering | Thumbnails and agent screenshots; optional |
-| Clerk | Sign-in, workspace membership, invitations, and OAuth |
 
-Workspaces map to Clerk Organizations. The app has one deployment and no separate
-sync server. Read the [architecture](docs/architecture.md) for the source map,
+`pnpm start` runs all of them on your machine; the Cloudflare parts are emulated.
+There is no separate sync server. Read the [architecture](docs/architecture.md) for the source map,
 rendering model, access rules, and current limitations.
 
 ## Build with it
 
-Sharpner is open source under the [MIT license](LICENSE). Run it locally, host your
-own instance, or contribute a change. Self-hosting uses your own Cloudflare and
-Clerk accounts.
-
-Start with [Contributing](CONTRIBUTING.md) for setup, verification, and deployment.
+Sharpner is open source under the [MIT license](LICENSE). Start with
+[Contributing](CONTRIBUTING.md) for development, verification, and deployment.
+[Why there is no sign-in](docs/adr/0003-no-sign-in.md) explains what this fork removed.

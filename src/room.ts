@@ -3,7 +3,7 @@ import { reloadIfStale } from "./stale-build";
 import { layoutHeight } from "../shared/layout";
 import { api, HttpError } from "./api";
 import type { Approval } from "../shared/approvals";
-import { samePrincipal, type SessionPrincipal } from "../shared/session-principal";
+import { PRESENCE_REPEAT_MS } from "../shared/presence";
 import {
   componentTag, mergeDesignSystems, emptyBrand,
   type CanvasNode, type ClientMsg, type CommentAnchor, type CommentDetail, type CommentThread, type MentionableMember, type DesignSystem, type LibraryInfo, type Page, type Peer, type Presence, type ServerMsg,
@@ -17,9 +17,6 @@ const MAX_CACHED_FRAMES = 128;
 const MAX_CACHED_SOURCE_BYTES = 8 * 1024 * 1024;
 const SOURCE_BATCH_SIZE = 8;
 const MAX_INFLIGHT_SOURCES = 16;
-const SESSION_RENEWAL_LEAD_MS = 15_000;
-const SESSION_RENEWAL_RETRY_MS = 3_000;
-const MIN_SESSION_RENEWAL_DELAY_MS = 1_000;
 const isDesignNode = (node: CanvasNode) => node.kind === "component" || node.kind === "tokens";
 const hasSource = (node: CanvasNode) => node.kind === "frame" || isDesignNode(node);
 
@@ -39,9 +36,6 @@ export class Room {
   coverNodeId: string | null = null;
   brand = emptyBrand();
   status: Status = "connecting";
-  /** Verified by the server on this connection's init; never inferred from a local author ID. */
-  principal: SessionPrincipal | null = null;
-  sessionExpiresAt: number | null = null;
   /** Node sources (HTML/CSS), tagged with the revision they belong to. */
   sources = new Map<string, { rev: number; source: string }>();
   /** Content heights reported by live iframes for auto-height nodes. */
@@ -75,43 +69,15 @@ export class Room {
   private presenceTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private reconnectCheck: AbortController | null = null;
-  private renewal: AbortController | null = null;
-  private renewalTimer: ReturnType<typeof setTimeout> | null = null;
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private designCache: { revision: number; design: DesignSystem } | null = null;
   private designRevision = 0;
   /** Deleted threads cannot be resurrected by an older HTTP response arriving after realtime deletion. */
   private deletedComments = new Set<string>();
-  private startupBytes = 0;
-  private startupMessages = 0;
-  private sessionCid = "";
-  private boundPrincipal: SessionPrincipal | null = null;
-  private pendingIdentity: boolean;
 
-  /** `shareToken` opens the file read-only through a view link, without a session. */
-  constructor(private fileId: string, private shareToken: string | null = null, options?: { pendingIdentity?: boolean }) {
-    this.pendingIdentity = options?.pendingIdentity ?? false;
+  /** `shareToken` opens the file read-only through a view link. */
+  constructor(private fileId: string, private shareToken: string | null = null) {
     this.connect();
-  }
-
-  /** Transfer a quiet, bounded startup connection to its verified editor. */
-  adopt(principal: SessionPrincipal): boolean {
-    if (this.closed || !this.pendingIdentity || this.status !== "open" || !samePrincipal(principal, this.principal)
-      || this.sessionExpiresAt === null || !Number.isFinite(this.sessionExpiresAt) || this.sessionExpiresAt <= Date.now()) return false;
-    this.pendingIdentity = false;
-    this.boundPrincipal = principal;
-    this.scheduleRenewal(this.sessionCid, this.sessionExpiresAt);
-    this.sendRaw({ type: "presence", presence: this.presence });
-    this.reconcileSources();
-    return true;
-  }
-
-  /** Bind the regular SDK-backed path too, when the server supports identity-bearing init. */
-  bindIdentity(principal: SessionPrincipal): boolean {
-    if (this.closed || this.status !== "open" || !samePrincipal(principal, this.principal)
-      || this.sessionExpiresAt === null || !Number.isFinite(this.sessionExpiresAt) || this.sessionExpiresAt <= Date.now()) return false;
-    this.boundPrincipal = principal;
-    return true;
   }
 
   // ---- store plumbing ------------------------------------------------------
@@ -152,13 +118,10 @@ export class Room {
     ws.onopen = () => {
       this.retry = 0;
       this.sendRaw({ type: "presence", presence: this.presence });
+      if (!this.shareToken) this.repeatPresence(ws);
     };
     ws.onmessage = (e) => {
       if (this.closed || this.ws !== ws) return;
-      // Unclaimed rooms have no UI working set. Bound all received state, including repeated syncs.
-      if (this.pendingIdentity && (++this.startupMessages > 128 || (this.startupBytes += e.data.length * 2) > 4 * 1024 * 1024)) {
-        this.status = "offline"; this.close(); this.emit(); return;
-      }
       let message: ServerMsg;
       try { message = JSON.parse(e.data) as ServerMsg; }
       catch { this.status = "offline"; this.close(); this.emit(); return; }
@@ -166,60 +129,22 @@ export class Room {
     };
     ws.onclose = (e) => {
       if (this.ws !== ws) return;
-      this.cancelRenewal();
       this.inflight.clear();
       this.wanted.clear();
       this.peers.clear();
-      this.status = e.code === 4404 ? "gone" : e.code === 4403 ? "denied" : e.code === 4001 && !this.pendingIdentity ? "connecting" : "offline";
+      this.status = e.code === 4404 ? "gone" : e.code === 4403 ? "denied" : "offline";
       this.emit();
-      if (!this.closed && !this.pendingIdentity && this.status !== "gone" && this.status !== "denied") this.retryConnection(ws);
+      if (!this.closed && this.status !== "gone" && this.status !== "denied") this.retryConnection(ws);
     };
   }
 
-  private cancelRenewal() {
-    this.renewal?.abort();
-    this.renewal = null;
-    if (this.renewalTimer) {
-      clearTimeout(this.renewalTimer);
-      this.timers.delete(this.renewalTimer);
-      this.renewalTimer = null;
-    }
-  }
-
-  private scheduleRenewal(cid: string, expiresAt: number, retry = false) {
-    this.cancelRenewal();
-    const ws = this.ws;
-    if (this.pendingIdentity || this.shareToken || !ws || !Number.isFinite(expiresAt)) return;
-    const delay = retry ? SESSION_RENEWAL_RETRY_MS : Math.max(MIN_SESSION_RENEWAL_DELAY_MS, expiresAt - Date.now() - SESSION_RENEWAL_LEAD_MS);
-    this.renewalTimer = this.later(() => {
-      this.renewalTimer = null;
-      if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
-      void this.renewSession(ws, cid, expiresAt);
-    }, delay);
-  }
-
-  private async renewSession(ws: WebSocket, cid: string, expiresAt: number) {
-    const controller = new AbortController();
-    this.renewal = controller;
-    try {
-      const lease = await api<{ expiresAt: number }>(`/files/${this.fileId}/session`, {
-        method: "POST", json: { cid }, freshToken: true, signal: controller.signal,
-      });
-      if (!this.closed && this.ws === ws && !controller.signal.aborted) this.scheduleRenewal(cid, lease.expiresAt);
-    } catch (error) {
-      if (this.closed || this.ws !== ws || controller.signal.aborted) return;
-      if (error instanceof HttpError && [401, 403, 404].includes(error.status)) {
-        this.status = "denied";
-        this.emit();
-        ws.close(4403, "Session access changed");
-      } else if (error instanceof HttpError && error.status === 409) {
-        ws.close(4001, "Session renewal required");
-      } else {
-        this.scheduleRenewal(cid, expiresAt, true);
-      }
-    } finally {
-      if (this.renewal === controller) this.renewal = null;
-    }
+  /** Tells the server this browser is still here; it drops one that stays silent. */
+  private repeatPresence(ws: WebSocket) {
+    this.later(() => {
+      if (this.ws !== ws) return;
+      this.sendRaw({ type: "presence", presence: this.presence });
+      this.repeatPresence(ws);
+    }, PRESENCE_REPEAT_MS);
   }
 
   /** A rejected upgrade hides its HTTP status; check access before opening another socket. */
@@ -231,8 +156,8 @@ export class Room {
         if (!this.closed && this.ws === ws) this.connect();
       }).catch((error: unknown) => {
         if (this.closed || this.ws !== ws || controller.signal.aborted) return;
-        if (error instanceof HttpError && [401, 403, 404].includes(error.status)) {
-          this.status = "denied";
+        if (error instanceof HttpError && error.status === 404) {
+          this.status = this.shareToken ? "denied" : "gone";
           this.emit();
         } else if (!(error instanceof DOMException && error.name === "AbortError")) {
           this.retryConnection(ws);
@@ -246,7 +171,6 @@ export class Room {
   close() {
     this.closed = true;
     this.reconnectCheck?.abort();
-    this.cancelRenewal();
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
     const ws = this.ws;
@@ -255,29 +179,16 @@ export class Room {
       ws.onopen = ws.onmessage = ws.onclose = null;
       ws.close();
     }
-    if (this.pendingIdentity) {
-      this.pages = []; this.nodes.clear(); this.peers.clear(); this.comments.clear(); this.approvals.clear(); this.library = null;
-      this.sources.clear(); this.heights.clear(); this.designNodes.clear(); this.pageCache.clear();
-      this.agentActivity.clear(); this.agentDone.clear(); this.appeared.clear();
-    }
   }
 
   private sendRaw(msg: ClientMsg) {
-    if (!this.pendingIdentity && this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
   }
 
   private receive(msg: ServerMsg) {
     switch (msg.type) {
       case "init": {
         if (reloadIfStale(msg.build)) return;
-        if (this.boundPrincipal && (!samePrincipal(this.boundPrincipal, msg.principal)
-          || typeof msg.sessionExpiresAt !== "number" || !Number.isFinite(msg.sessionExpiresAt) || msg.sessionExpiresAt <= Date.now())) {
-          this.status = "denied"; this.close(); this.pages = []; this.nodes.clear(); this.emit(); return;
-        }
-        this.principal = msg.principal ?? null;
-        this.sessionExpiresAt = msg.sessionExpiresAt ?? null;
-        this.sessionCid = msg.cid;
-        if (msg.sessionExpiresAt !== undefined) this.scheduleRenewal(msg.cid, msg.sessionExpiresAt);
         const previousNodes = this.nodes;
         this.status = "open";
         this.pages = msg.pages;
@@ -416,7 +327,6 @@ export class Room {
   }
 
   private reconcileSources() {
-    if (this.pendingIdentity) return;
     const needed = new Set([...this.designNodes.keys(), ...this.visibleSources]);
     for (const id of this.wanted) {
       const node = this.nodes.get(id);

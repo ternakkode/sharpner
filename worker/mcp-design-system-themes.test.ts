@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyBrand, type CanvasNode } from "../shared/types";
 
-const mocks = vi.hoisted(() => ({ authenticate: vi.fn(), fileFor: vi.fn(), apply: vi.fn(), nodes: vi.fn(), own: vi.fn(), screenshot: vi.fn() }));
-vi.mock("./auth", async (original) => ({ ...await original<typeof import("./auth")>(), authenticate: mocks.authenticate }));
+const mocks = vi.hoisted(() => ({ fileFor: vi.fn(), apply: vi.fn(), nodes: vi.fn(), own: vi.fn(), screenshot: vi.fn() }));
+vi.mock("./member", () => ({ MEMBER: { id: "alice", login: "alice", name: "Alice", avatar_url: null } }));
 vi.mock("./data", async (original) => ({ ...await original<typeof import("./data")>(), fileFor: mocks.fileFor,
   room: () => ({
     brand: async () => emptyBrand(), catalog: async () => ({ brand: emptyBrand(), pageId: null, primitives: [], tokenSheets: 0 }),
@@ -17,7 +17,6 @@ vi.mock("./data", async (original) => ({ ...await original<typeof import("./data
 }));
 import { mcp } from "./mcp";
 
-let scopes: string[];
 const node = (id: string, patch: Partial<CanvasNode & { source: string }> & Record<string, unknown> = {}) => ({
   id, pageId: "page", parentId: null, kind: "frame", name: id, x: 0, y: 0, width: 400, height: 600,
   measuredHeight: null, src: null, thumbLo: null, thumbHi: null, rev: 1, source: "<main>Screen</main>", ...patch,
@@ -34,8 +33,7 @@ async function call(name: string, args: unknown) {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  scopes = ["sharpner:read", "sharpner:write"];
-  mocks.authenticate.mockImplementation(async () => ({ user: { id: "alice", name: "Alice", avatar_url: null }, method: "oauth", scopes }));
+
   mocks.fileFor.mockImplementation(async (_env: Env, _user: string, id: string) => id === "file" ? { id, name: "Example", library_id: null } : null);
   mocks.nodes.mockResolvedValue([node("inherited"), node("override"), node("tokens", { kind: "tokens" }), node("component", { kind: "component" })]);
   mocks.screenshot.mockResolvedValue({ content: [{type:"image", data:"AQID", mimeType:"image/jpeg"}] });
