@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin, PreviewServer, ViteDevServer } from "vite";
-import type { SelectionContext } from "../../shared/agent";
+import { checkEdits, type CheckContext } from "./check-edits";
 import { chatRequest, localRequest } from "../../shared/chat-schema";
 import type { z } from "zod";
 import { askAgent } from "./acp";
@@ -81,18 +81,29 @@ async function handle(req: IncomingMessage, res: ServerResponse, running: Set<st
     running.add(turn.threadId);
 
     try {
-      const context = await worker<SelectionContext>(
+      const { renderComponents, ...context } = await worker<CheckContext>(
         url,
         { action: "read", ...turn, targets },
         signal,
       );
       const text = await askAgent(turn.provider, designPrompt(context), signal);
-      const answer = readEdits(context, text);
+      const edits = readEdits(context, text);
+      const { answer, screenshot, draft } = await checkEdits(
+        { ...context, renderComponents },
+        edits,
+        text,
+        turn.provider,
+        signal,
+      );
 
       signal.throwIfAborted();
-      const result = await worker(url, { action: "apply", ...turn, targets, ...answer }, signal);
+      const result = await worker<{ created: string[] }>(
+        url,
+        { action: "apply", ...turn, targets, ...answer },
+        signal,
+      );
 
-      res.end(JSON.stringify(result));
+      res.end(JSON.stringify({ ...result, screenshot, draft }));
     } finally {
       running.delete(turn.threadId);
     }

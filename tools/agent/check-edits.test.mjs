@@ -1,0 +1,203 @@
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { afterEach, expect, it, vi } from "vitest";
+import { localChat } from "./server";
+import { localChromium } from "./render-draft";
+import { askAgent } from "./acp";
+import { checkEdits } from "./check-edits";
+import { readEdits } from "./edits";
+import { regressions, sourceFindings } from "./visual-findings";
+
+vi.mock("./acp", () => ({ askAgent: vi.fn() }));
+
+const original = '<p class="w-[400px]">Before</p>';
+const node = {
+  id: "n",
+  rev: 7,
+  name: "Issues",
+  width: 390,
+  height: null,
+  kind: "frame",
+  source: original,
+};
+const context = {
+  nodes: [node],
+  design: { tokens: "@theme { --color-ink: #123456; }", components: [] },
+  renderComponents: [{ tag: "x-title", html: "<h1><slot></slot></h1>" }],
+  messages: [{ author: "member", body: "Title the list Bugs" }],
+  page: "Home",
+};
+const edit = (replace) =>
+  JSON.stringify({ summary: "Changed the title.", edits: [{ index: 0, find: original, replace }] });
+const invalid = edit('<p class="w-[430px] text-[#aaa]">Bugs</p>');
+const valid = edit("<x-title>Bugs</x-title>");
+
+afterEach(() => {
+  vi.resetAllMocks();
+  vi.unstubAllEnvs();
+});
+
+async function turn() {
+  const calls = [];
+  const server = createServer();
+
+  localChat().configureServer({
+    middlewares: {
+      use: (fn) =>
+        server.on("request", (req, res) =>
+          fn(req, res, async () => {
+            let json = "";
+
+            for await (const chunk of req) json += chunk;
+            const body = JSON.parse(json);
+
+            calls.push(body);
+            res.end(JSON.stringify(body.action === "read" ? context : { created: [] }));
+          }),
+        ),
+    },
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const result = await fetch(origin + "/api/agent/chat", {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({
+        fileId: "2f54bc31-374a-43ac-b622-2b534af9f8c3",
+        targets: [{ id: "n", rev: 7 }],
+        revision: 3,
+        threadId: "test",
+        pageId: "home",
+        provider: "claude",
+      }),
+    });
+
+    expect(result.status).toBe(200);
+    expect(calls.map((c) => c.action)).toEqual(["read", "apply"]);
+
+    return { applied: calls[1], result: await result.json() };
+  } finally {
+    server.close();
+  }
+}
+
+it.skipIf(!localChromium())(
+  "repairs a new regression once, with original context and revisions, and measures the result",
+  async () => {
+    askAgent.mockResolvedValueOnce(invalid).mockResolvedValueOnce(valid);
+    const { applied, result } = await turn();
+
+    expect(askAgent).toHaveBeenCalledTimes(2);
+    const [[provider, prompt, signal], [retry, repair, secondSignal]] = askAgent.mock.calls;
+
+    expect(provider).toBe("claude");
+    expect(retry).toBe(provider);
+    expect(secondSignal).toBe(signal);
+    expect(repair).toContain(prompt);
+    expect(repair).toContain("Horizontal overflow of 40px");
+    expect(repair).toContain('"width":390');
+    expect(repair).not.toContain("<slot>");
+    expect(applied).toMatchObject({
+      changes: [{ id: "n", rev: 7, source: "<x-title>Bugs</x-title>" }],
+      revision: 3,
+      targets: [{ id: "n", rev: 7 }],
+    });
+    expect(applied.summary).toContain("Repaired and rechecked");
+    expect(applied.summary).toContain("Raw color");
+    expect(result.screenshot).toMatch(/^\/9j/);
+    expect(result.draft).toBeUndefined();
+  },
+  30000,
+);
+
+it.skipIf(!localChromium())(
+  "keeps an unresolved draft off the canvas and never asks a third time",
+  async () => {
+    askAgent
+      .mockResolvedValueOnce(invalid)
+      .mockResolvedValueOnce(edit("<x-unknown>Bugs</x-unknown>"));
+    const { applied, result } = await turn();
+
+    expect(askAgent).toHaveBeenCalledTimes(2);
+    expect(applied).toMatchObject({ changes: [], frames: [] });
+    expect(applied.summary).toContain("Unknown component <x-unknown>");
+    expect(result.draft.changes[0].source).toContain("Bugs");
+  },
+  30000,
+);
+
+it.skipIf(!localChromium())(
+  "leaves existing overflow alone and rejects a repair that drops the edit",
+  async () => {
+    askAgent.mockResolvedValueOnce(edit(original.replace("Before", "Bugs")));
+    expect((await turn()).applied.changes).toHaveLength(1);
+    expect(askAgent).toHaveBeenCalledTimes(1);
+    askAgent.mockResolvedValueOnce(invalid).mockResolvedValueOnce('{"summary":"Oops","edits":[]}');
+    expect((await turn()).applied.changes).toEqual([]);
+    expect(askAgent).toHaveBeenCalledTimes(3);
+  },
+  30000,
+);
+
+it("distinguishes unavailable rendering, replies without edits and cancellation", async () => {
+  vi.stubEnv("CHROME_BIN", "/missing/chrome");
+  askAgent.mockResolvedValueOnce(invalid);
+  const { applied, result } = await turn();
+
+  expect(applied.summary).toContain("Visual checks unavailable");
+  expect(applied.changes).toEqual([]);
+  expect(result.draft.changes[0].rev).toBe(7);
+  expect(askAgent).toHaveBeenCalledTimes(1);
+  askAgent.mockResolvedValueOnce('{"summary":"Hello","edits":[]}');
+  expect((await turn()).applied.summary).toBe("Hello");
+  const aborted = AbortSignal.abort();
+
+  await expect(
+    checkEdits(context, readEdits(context, invalid), invalid, "codex", aborted),
+  ).rejects.toThrow();
+  expect(askAgent).toHaveBeenCalledTimes(2);
+});
+
+it("flags new token references without guessing about local definitions or fallbacks", () => {
+  const findings = sourceFindings(
+    '<p style="--local:red;color:var(--local);border-color:var(--color-ink);background:var(--missing);fill:var(--fallback,red)">',
+    context.design.tokens,
+  );
+
+  expect(findings.map((f) => f.target)).toEqual(["--missing"]);
+  expect(regressions(findings, findings)).toEqual([]);
+});
+
+it.skipIf(!localChromium())(
+  "discards a late repair after Stop, even if the provider returns a valid edit",
+  async () => {
+    const controller = new AbortController();
+
+    askAgent.mockImplementationOnce(async () => {
+      controller.abort();
+
+      return valid;
+    });
+    await expect(
+      checkEdits(context, readEdits(context, invalid), invalid, "codex", controller.signal),
+    ).rejects.toThrow();
+    expect(askAgent).toHaveBeenCalledTimes(1);
+  },
+  20000,
+);
+
+it.skipIf(!localChromium())(
+  "holds a repair that hides the requested text to avoid overflow",
+  async () => {
+    askAgent.mockResolvedValueOnce(invalid).mockResolvedValueOnce(edit("<p hidden>Bugs</p>"));
+    const { applied, result } = await turn();
+
+    expect(applied.changes).toEqual([]);
+    expect(applied.summary).toContain("visible text");
+    expect(result.draft.changes[0].source).toContain("w-[430px]");
+  },
+  30000,
+);

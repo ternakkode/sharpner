@@ -57,7 +57,11 @@ function editableNodes(pageNodes: CanvasNode[], selected: CanvasNode[]) {
 type Attempt = { id: string; revision: number };
 type Failure = Attempt & { message: string };
 
+type ChatResult = { created: string[]; screenshot?: string; draft?: object };
+type Inspection = Attempt & Pick<ChatResult, "screenshot" | "draft">;
+
 type Chat = {
+  inspection: Inspection | null;
   provider: Provider;
   pending: string | null;
   failure: Failure | null;
@@ -71,6 +75,7 @@ export function useChat(context?: ChatContext): Chat {
   );
   const [pending, setPending] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
+  const [inspection, setInspection] = useState<Inspection | null>(null);
   const request = useRef<AbortController | null>(null);
   const current = useRef(context);
 
@@ -88,10 +93,17 @@ export function useChat(context?: ChatContext): Chat {
     const { fileId, page } = context;
 
     try {
-      const result = await api<{ created: string[] }>("/agent/chat", {
+      const result = await api<ChatResult>("/agent/chat", {
         method: "POST",
         signal: controller.signal,
         json: { fileId, pageId: page.id, threadId: id, revision, targets: scope.targets, provider },
+      });
+
+      setInspection({
+        id,
+        revision: revision + 1,
+        screenshot: result.screenshot,
+        draft: result.draft,
       });
 
       if (
@@ -117,6 +129,7 @@ export function useChat(context?: ChatContext): Chat {
     provider,
     pending,
     failure,
+    inspection,
     choose: (next: Provider) => {
       setProvider(next);
       localStorage.setItem("sharpner:provider", next);

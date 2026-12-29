@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { componentName, tokenSpecimen } from "./specimens";
-import { frameDocument, renderedHtml, tokenNames } from "./types";
+import { componentProgram, frameDocument, renderedHtml, tokenNames } from "./types";
 
 describe("component specimens", () => {
   it("keeps family and explicitly named variants rather than inventing states", () => {
@@ -71,6 +71,8 @@ describe("component specimens", () => {
     expect(renderedHtml({ kind: "frame", name: "Screen" }, source)).toBe(source);
     const component = '<button>{{label|Continue}}</button>';
     const screen = frameDocument(source, { design: { tokens: "", components: [{ tag: "x-button-primary", html: component }] } });
+    const program = componentProgram([{ tag: "x-button-primary", html: component }], false);
+    expect(screen).toContain(`<script>${program}</script>`);
     expect(screen).not.toContain('sp-component-spec');
     expect(screen).toContain(JSON.stringify(component).replace(/</g, "\\u003c"));
   });
