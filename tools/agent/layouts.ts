@@ -1,11 +1,12 @@
 import { z } from "zod";
-import { layoutTurn, newFrame } from "../../shared/chat-schema";
+import { layoutTurn, newFrame, type LayoutTurn } from "../../shared/chat-schema";
 import type { Exploration, LayoutPreview } from "../../shared/layout-exploration";
 import { layouts } from "../../shared/memory";
-import type { AgentBinding, DesignSource } from "../../shared/agent";
+import type { AgentBinding, DesignSource, SelectionContext } from "../../shared/agent";
+import type { DesignSystem } from "../../shared/types";
 import { withAgent } from "./acp";
 import { findingsFor, type CheckContext } from "./check-edits";
-import { designContext, designRules, type readEdits } from "./edits";
+import { designContext, designRules, parseReply, type Answer } from "./edits";
 import { renderDrafts, type Inspection } from "./render-draft";
 import { regressions } from "./visual-findings";
 
@@ -20,14 +21,12 @@ export const layoutRequest = z.discriminatedUnion("action", [
   settlement.extend({ action: z.literal("cancel") }),
 ]);
 
-type Request = z.infer<typeof layoutTurn>;
-type Answer = ReturnType<typeof readEdits>;
 type Pending = {
-  request: Request;
+  request: LayoutTurn;
   binding?: AgentBinding;
   notice?: string;
   contextRevision: number;
-  references: CheckContext["references"];
+  references: SelectionContext["references"];
   answers: Answer[];
   expiresAt: number;
   timer: NodeJS.Timeout;
@@ -37,7 +36,7 @@ export class LayoutDrafts {
   private drafts = new Map<string, Pending>();
 
   async explore(
-    request: Request,
+    request: LayoutTurn,
     input: CheckContext & { binding?: AgentBinding },
     signal: AbortSignal,
   ): Promise<Exploration> {
@@ -53,7 +52,8 @@ export class LayoutDrafts {
     );
     const { text, imagesSkipped } = session.result;
     const { frame, options } = readOptions(text, target);
-    const checked = await previews(input, renderComponents, frame, options, signal);
+    const design = { tokens: context.design.tokens, components: renderComponents };
+    const checked = await previews(context, design, frame, options, signal);
 
     signal.throwIfAborted();
 
@@ -93,7 +93,7 @@ export class LayoutDrafts {
 
     return {
       request: saved.request,
-      checked(context: CheckContext) {
+      checked(context: SelectionContext) {
         if (
           context.contextRevision !== saved.contextRevision ||
           JSON.stringify(context.references) !== JSON.stringify(saved.references)
@@ -134,7 +134,7 @@ type Frame = Pick<DesignSource, "name" | "width" | "height">;
 type Choice = z.infer<typeof option>;
 type Candidates = { frame: Frame; options: Choice[] };
 
-function layoutPrompt(context: Omit<CheckContext, "renderComponents">): string {
+function layoutPrompt(context: SelectionContext): string {
   const frame = context.nodes.length ? "" : '"frame":{"name":"Issues","width":1200,"height":null},';
 
   return `Explore layouts for one frame in Sharpner Chat. Follow the last member message.
@@ -150,11 +150,9 @@ ${designContext(context)}`;
 
 function readOptions(text: string, target?: DesignSource): Candidates {
   try {
-    const data = JSON.parse(text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"));
+    if (target) return { frame: target, ...parseReply(existing, text) };
 
-    if (target) return { frame: target, ...existing.parse(data) };
-
-    const parsed = creation.parse(data);
+    const parsed = parseReply(creation, text);
 
     return { ...parsed, frame: { ...parsed.frame, height: parsed.frame.height ?? null } };
   } catch {
@@ -167,14 +165,13 @@ function readOptions(text: string, target?: DesignSource): Candidates {
 type CheckedOption = { answer: Answer; preview: LayoutPreview };
 
 async function previews(
-  input: CheckContext,
-  components: NonNullable<CheckContext["renderComponents"]>,
+  context: SelectionContext,
+  design: DesignSystem,
   frame: Frame,
   choices: Choice[],
   signal: AbortSignal,
 ): Promise<CheckedOption[]> {
-  const target = input.nodes[0];
-  const design = { tokens: input.design.tokens, components };
+  const target = context.nodes[0];
 
   const drafts = choices.map(({ source }) => ({
     html: source,
@@ -189,7 +186,7 @@ async function previews(
 
   const results = await renderDrafts(drafts, signal);
   const baseline = target && results[choices.length]!;
-  const previous = baseline ? findingsFor(input, baseline, target, design) : [];
+  const previous = baseline ? findingsFor(context, baseline, target, design) : [];
 
   validateAlternatives(choices, results, target);
 
@@ -197,7 +194,7 @@ async function previews(
     const result = results[i]!;
 
     const item = { ...frame, kind: "frame" as const, source };
-    const findings = regressions(previous, findingsFor(input, result, item, design));
+    const findings = regressions(previous, findingsFor(context, result, item, design));
     const problem = findings.find((finding) => finding.severity === "error");
 
     if (problem) throw new Error(`The ${layout} layout failed visual checks. ${problem.detail}`);

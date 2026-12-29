@@ -59,16 +59,22 @@ ${stateInstruction}
 ${designContext(context)}`;
 }
 
-type Answer = { summary: string; changes: SourceChange[]; frames: z.infer<typeof newFrame>[] };
+export type Answer = {
+  summary: string;
+  changes: SourceChange[];
+  frames: z.infer<typeof newFrame>[];
+};
+
+export function parseReply<T>(schema: z.ZodType<T>, text: string): T {
+  return schema.parse(JSON.parse(text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1")));
+}
 
 export function readEdits({ nodes, state }: SelectionContext, text: string): Answer {
   const invalid = "The agent didn’t return a usable edit. Try a more specific request.";
   let parsed;
 
   try {
-    parsed = reply.parse(
-      JSON.parse(text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1")),
-    );
+    parsed = parseReply(reply, text);
   } catch {
     throw new Error(invalid);
   }

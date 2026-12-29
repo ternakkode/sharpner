@@ -1,31 +1,19 @@
 import { useState, type ReactElement } from "react";
 import { Button } from "@/components/ui/button";
-import type { Exploration, Layout } from "../shared/layout-exploration";
-import type { ChatTurn, Provider, Target } from "../shared/agent";
+import type { LayoutTurn } from "../shared/chat-schema";
+import type { Exploration, LayoutPreview } from "../shared/layout-exploration";
 import { api } from "./api";
 import { ResponsiveDialog } from "./dialog-runtime";
 
-type Request = ChatTurn & {
-  fileId: string;
-  provider: Provider;
-  targets: Target[];
-  referenceIds?: string[];
-};
-type Applied = {
-  notice?: string;
-  summary: string;
-  created: string[];
-  layout: Layout;
-  screenshot: string;
-};
+type Applied = { created: string[]; summary: string; notice?: string };
 export type Review = Exploration & { decide: (index: number | null) => void; existing: boolean };
 const path = "/agent/layouts";
 
 export async function exploreLayouts(
-  request: Request,
+  request: LayoutTurn,
   signal: AbortSignal,
   show: (review: Review | null) => void,
-): Promise<Applied | null> {
+): Promise<(Applied & Pick<LayoutPreview, "layout" | "screenshot">) | null> {
   const result = await api<Exploration>(path, {
     method: "POST",
     json: { ...request, action: "explore" },
@@ -58,17 +46,13 @@ export async function exploreLayouts(
   }
 
   const { layout, screenshot } = result.options[index]!;
-  const { created, summary, notice } = await api<{
-    notice?: string;
-    summary: string;
-    created: string[];
-  }>(path, {
+  const applied = await api<Applied>(path, {
     method: "POST",
     json: { ...choice, action: "choose", index },
     signal,
   });
 
-  return { created, layout, screenshot, summary, notice };
+  return { ...applied, layout, screenshot };
 }
 
 type Props = { review: Review; opener: HTMLElement | null };

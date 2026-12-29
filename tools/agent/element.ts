@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { SelectionContext, SourceChange } from "../../shared/agent";
 import { elementPatch, type ElementTarget } from "../../shared/chat-schema";
+import { parseReply } from "./edits";
 import { inspectElements, editElement, type Inspectable } from "../../shared/inspect";
 
 const reply = z.strictObject({
@@ -35,7 +36,7 @@ For a question or unsupported change, explain in summary and return an empty pat
 ${data}`);
 
   try {
-    return reply.parse(JSON.parse(raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1")));
+    return parseReply(reply, raw);
   } catch {
     throw new Error(
       "The agent didn’t return a usable element edit. Ask for text, colour or padding.",

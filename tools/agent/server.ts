@@ -5,7 +5,13 @@ import { checkEdits, type CheckContext } from "./check-edits";
 import { localFilePage } from "../../shared/references";
 import { reviewFrame } from "./review-frame";
 import type { ReviewSource } from "../../shared/frame-review";
-import { chatRequest, localRequest, optionsRequest, reviewRequest } from "../../shared/chat-schema";
+import {
+  chatRequest,
+  localRequest,
+  optionsRequest,
+  reviewRequest,
+  type LayoutTurn,
+} from "../../shared/chat-schema";
 import type { z } from "zod";
 import { mobbin } from "./mobbin";
 import { voiceRelay } from "./voice";
@@ -122,22 +128,61 @@ async function respond(
   layouts: LayoutDrafts,
   signal: AbortSignal,
 ) {
-  if (input.action === "cancel") {
-    layouts.take(input.fileId, input.id);
-
-    return {};
-  }
-
-  const { request, checked } =
-    input.action === "choose"
-      ? layouts.choose(input.fileId, input.id, input.index)
-      : { request: input, checked: undefined };
-
-  const { fileId } = request;
-  const key = "threadId" in request ? `${fileId}:${request.threadId}` : crypto.randomUUID();
-
+  const { fileId } = input;
   const url = `http://127.0.0.1:${req.socket.localPort}/api/files/${fileId}/local-agent`;
+  const reserve = <T>(threadId: string, work: () => Promise<T>) =>
+    exclusive(running, `${fileId}:${threadId}`, work);
 
+  switch (input.action) {
+    case "cancel":
+      layouts.take(fileId, input.id);
+
+      return {};
+
+    case "options":
+      return reserve(crypto.randomUUID(), async () => {
+        await worker(url, { action: "options" }, signal);
+
+        return agentOptions(
+          input.provider,
+          input.model,
+          AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+        );
+      });
+
+    case "review":
+      return reserve(crypto.randomUUID(), async () => {
+        const { pageId, target } = input;
+        const source = await worker<ReviewSource>(
+          url,
+          { action: "review", pageId, target },
+          signal,
+        );
+
+        return reviewFrame(source, signal);
+      });
+
+    case "explore": {
+      const { action: _action, ...request } = input;
+
+      return reserve(request.threadId, () => exploreLayouts(url, request, layouts, signal));
+    }
+
+    case "choose": {
+      const choice = layouts.choose(fileId, input.id, input.index);
+
+      return reserve(choice.request.threadId, () => applyLayout(url, choice, signal));
+    }
+
+    case "chat": {
+      const { action: _action, ...chat } = input;
+
+      return reserve(chat.threadId, () => chatTurn(url, chat, signal));
+    }
+  }
+}
+
+async function exclusive<T>(running: Set<string>, key: string, work: () => Promise<T>): Promise<T> {
   if (running.has(key)) throw new Error("This chat is busy. Wait for the current reply.");
 
   if (running.size >= 4) throw new Error("All agents are busy. Try again shortly.");
@@ -145,54 +190,49 @@ async function respond(
   running.add(key);
 
   try {
-    if (!("threadId" in request) && request.action === "options") {
-      await worker(url, { action: "options" }, signal);
-      return await agentOptions(
-        request.provider,
-        request.model,
-        AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
-      );
-    }
-
-    if ("target" in request) {
-      const { pageId, target } = request;
-      const source = await worker<ReviewSource>(url, { action: "review", pageId, target }, signal);
-
-      return await reviewFrame(source, signal);
-    }
-
-    if (input.action === "explore" || checked) {
-      const { targets, referenceIds, pageId, threadId, revision, provider, model, effort } =
-        request;
-      const turn = { targets, pageId, threadId, revision, provider, model, effort };
-      const context = await worker<CheckContext & { binding?: AgentBinding }>(
-        url,
-        { action: "read", ...turn, referenceIds, visual: !!checked },
-        signal,
-      );
-
-      if (!checked) return await layouts.explore(request, context, signal);
-
-      const { answer, binding, notice } = checked(context);
-
-      signal.throwIfAborted();
-      const result = await worker<{ created: string[] }>(
-        url,
-        { action: "apply", ...turn, ...answer, binding, contextRevision: context.contextRevision },
-        signal,
-      );
-
-      return { created: result.created, summary: answer.summary, notice };
-    }
-
-    if (input.action !== "chat") throw new Error("Invalid chat request.");
-
-    const { action: _action, ...chat } = input;
-
-    return await chatTurn(url, chat, signal);
+    return await work();
   } finally {
     running.delete(key);
   }
+}
+
+async function exploreLayouts(
+  url: string,
+  request: LayoutTurn,
+  layouts: LayoutDrafts,
+  signal: AbortSignal,
+) {
+  const { fileId: _fileId, ...turn } = request;
+  const context = await worker<CheckContext & { binding?: AgentBinding }>(
+    url,
+    { action: "read", ...turn },
+    signal,
+  );
+
+  return layouts.explore(request, context, signal);
+}
+
+async function applyLayout(
+  url: string,
+  { request, checked }: ReturnType<LayoutDrafts["choose"]>,
+  signal: AbortSignal,
+) {
+  const { fileId: _fileId, referenceIds, ...turn } = request;
+  const context = await worker<CheckContext>(
+    url,
+    { action: "read", ...turn, referenceIds, visual: true },
+    signal,
+  );
+  const { answer, binding, notice } = checked(context);
+
+  signal.throwIfAborted();
+  const { created } = await worker<{ created: string[] }>(
+    url,
+    { action: "apply", ...turn, ...answer, binding, contextRevision: context.contextRevision },
+    signal,
+  );
+
+  return { created, summary: answer.summary, notice };
 }
 
 function errorMessage(error: Error | null, signal: AbortSignal) {

@@ -1,7 +1,7 @@
 import type { SelectionContext, DesignSource } from "../../shared/agent";
 import { componentTag, renderedHtml, type DesignSystem } from "../../shared/types";
 import type { Prompt } from "./acp";
-import { designPrompt, readEdits } from "./edits";
+import { designPrompt, readEdits, type Answer } from "./edits";
 import { renderDrafts, type Draft, type Inspection } from "./render-draft";
 import {
   regressions,
@@ -11,7 +11,6 @@ import {
   type Finding,
 } from "./visual-findings";
 
-type Answer = ReturnType<typeof readEdits>;
 export type CheckContext = SelectionContext & {
   renderComponents: DesignSystem["components"] | null;
 };
