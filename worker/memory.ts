@@ -1,3 +1,4 @@
+import type { Target } from "../shared/agent";
 import { sameRule, topic, type Evidence } from "../shared/design-dna";
 import { tokenNames, type CanvasNode, type DesignSystem, type Page } from "../shared/types";
 import {
@@ -27,16 +28,19 @@ export function ruleReferences(design: DesignSystem): RuleReferences {
   };
 }
 
+/** The frame a rule cites, while it is still at the cited revision. */
+function currentFrame({ id, rev }: Target, file: MemoryFile): CanvasNode | undefined {
+  const node = file.frame(id);
+
+  if (node?.kind === "frame" && node.rev === rev) return node;
+}
+
 function staleReason(choice: Preference | SavePreference, file: MemoryFile): string | undefined {
   const { pageId, source, rule } = choice;
 
   if (pageId !== null && !file.pages.some((p) => p.id === pageId)) return "Page removed";
 
-  if (source) {
-    const node = file.frame(source.id);
-
-    if (node?.kind !== "frame" || node.rev !== source.rev) return "Source frame changed or removed";
-  }
+  if (source && !currentFrame(source, file)) return "Source frame changed or removed";
 
   if (
     typeof rule.value === "string" &&
@@ -57,9 +61,9 @@ function staleEvidence(evidence: Evidence, file: MemoryFile): string | undefined
 
   if ("frames" in evidence) {
     for (const frame of evidence.frames) {
-      const node = file.frame(frame.id);
+      const node = currentFrame(frame, file);
 
-      if (node?.kind !== "frame" || node.rev !== frame.rev) return "Evidence changed or removed";
+      if (!node) return "Evidence changed or removed";
 
       if (evidence.kind === "approved" && !file.approved(node)) return "Approval no longer current";
     }

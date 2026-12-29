@@ -33,7 +33,7 @@ export function pageRules(page: PageRules["page"], preview: MemoryPreview, css: 
       source: source && { name: source.name, revision: source.rev },
     }),
   );
-  const names = new Set(rules.map(({ value }) => value));
+  const names = new Set(rules.map(({ value }) => String(value)));
 
   return {
     version: preview.version,
@@ -46,14 +46,14 @@ export function pageRules(page: PageRules["page"], preview: MemoryPreview, css: 
   };
 }
 
-function referencedTokens(css: string, names: Set<string | number>) {
+function referencedTokens(css: string, references: Set<string>) {
   const { tokens } = foundations(css);
   const declarations = new Map(tokens.map((token) => [token.name, token.values]));
   const included = new Map<string, Record<string, string>>();
+  // Grows during the loop, so tokens behind var() aliases are included too.
+  const names = new Set(references);
 
   for (const name of names) {
-    if (typeof name !== "string") continue;
-
     const values = declarations.get(name);
 
     if (!values) continue;
