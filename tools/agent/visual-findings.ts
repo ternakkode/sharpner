@@ -182,6 +182,16 @@ export function sourceFindings(source: string, tokens: string): Finding[] {
 type Preferences = { preferences: { rule: { key: string; value: string | number } }[] };
 export type RuleContext = { memory?: Preferences; messages: { body: string }[] };
 
+const rowHeightOverrides = [
+  /\b\d+\s*px(?:[ -]tall)?\s+rows?\b/i,
+  /\brows?\s+(?:at\s+)?\d+\s*px\s+(?:tall|high)\b/i,
+  /\brow[ -]height\s*(?:(?:of|to|is)\s*|[:=]\s*)?\d+/i,
+  /\b(?:change|override|increase|reduce|decrease)\s+(?:the\s+)?row[ -](?:height|density)\b/i,
+  /\b(?:taller|shorter)\s+rows?\b|\brows?\s+(?:taller|shorter)\b/i,
+  /\b(?:roomier|spacious|dense|denser|compact|tighter)\s+(?:rows?|table|density)\b/i,
+  /\b(?:rows?|table)\s+(?:more\s+)?(?:roomier|spacious|dense|denser|compact|tighter)\b/i,
+];
+
 export function rowHeightFindings(context: RuleContext, actual?: number): Finding[] {
   const rules = context.memory?.preferences.filter((p) => p.rule.key === "rowHeight");
   const expected = rules?.length === 1 ? rules[0]!.rule.value : undefined;
@@ -190,12 +200,7 @@ export function rowHeightFindings(context: RuleContext, actual?: number): Findin
 
   const request = context.messages.at(-1)?.body ?? "";
 
-  if (
-    /\b(row[s]?|height|dense|compact|spacious|taller|shorter|roomier|override)\b|\d+\s*px/i.test(
-      request,
-    )
-  )
-    return [];
+  if (rowHeightOverrides.some((pattern) => pattern.test(request))) return [];
 
   return [
     {
