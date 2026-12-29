@@ -1,3 +1,4 @@
+import { localChat } from "./tools/agent/server";
 import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
@@ -29,6 +30,6 @@ export default defineConfig(({ command }) => ({
   server,
   preview: server,
   define: { __SHARPNER_BUILD__: JSON.stringify(buildId(command)) },
-  plugins: [react(), tailwindcss(), cloudflare({ config: { vars: { ALLOWED_HOSTS } } }), editorPreload()],
+  plugins: [localChat(), react(), tailwindcss(), cloudflare({ config: { vars: { ALLOWED_HOSTS } } }), editorPreload()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
 }));

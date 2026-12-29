@@ -19,7 +19,10 @@ An AI client acting on a member's behalf, with that member's access.
 _Avoid_: Bot, assistant, AI
 
 **Agent connection**:
-An agent's link to Sharpner over MCP. It needs no credentials.
+An external agent's link to Sharpner over MCP. It needs no Sharpner credentials.
+
+**Chat**:
+A conversation in a local file with Codex CLI or Claude Code over ACP. A member sends a message to ask the agent to answer, create frames or change designs. A conversation may have a pin. Its messages are shared in the file.
 _Avoid_: Agent account, bot account
 
 ### Files and the canvas

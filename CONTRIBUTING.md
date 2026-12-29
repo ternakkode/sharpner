@@ -1,8 +1,8 @@
 # Contributing to Sharpner
 
 Small, readable changes are welcome. For a bug, include steps to reproduce it.
-This fork differs from [the original](https://github.com/Royal-lobster/sharpner) only in
-having no sign-in. Send a change that has nothing to do with that to the original, and
+This fork differs from [the original](https://github.com/Royal-lobster/sharpner) in
+having no sign-in and supporting local Chat. Send a change that has nothing to do with that to the original, and
 keep changes here small so that its updates still merge.
 
 ## Prerequisites

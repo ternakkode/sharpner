@@ -89,7 +89,7 @@ export class CanvasLayout {
     // A cached union preserves the same bounds without rescanning every node after a resize or comment.
     const navigationRects = geometry.bounds ? [geometry.bounds] : [];
     for (const thread of this.room.comments.values()) {
-      if (thread.anchor.pageId !== pageId || thread.resolvedAt !== null && thread.id !== activeCommentId) continue;
+      if (thread.anchor.unpinned || thread.anchor.pageId !== pageId || thread.resolvedAt !== null && thread.id !== activeCommentId) continue;
       if (anchoredToHidden(thread.anchor, geometry.rects, this.room)) continue;
       navigationRects.push({ ...commentPoint(thread.anchor, geometry.rects), w: 1, h: 1 });
     }

@@ -1,3 +1,4 @@
+import { hasSource as isRendered, type AgentReply } from "../shared/agent";
 import { DurableObject } from "cloudflare:workers";
 import { BUILD } from "../shared/build";
 import puppeteer from "@cloudflare/puppeteer";
@@ -64,7 +65,6 @@ const DEFAULT_WIDTH: Partial<Record<NodeKind, number>> = { tokens: 960 };
 /** Kinds rendered from a source in a browser (and so get thumbnails). */
 const RENDERED = `kind IN ('frame', 'component', 'tokens')`;
 const PENDING_IMAGES = `kind = 'image' AND thumb_rev < rev AND thumb_tries < ${THUMB_MAX_TRIES}`;
-const isRendered = (k: NodeKind) => k === "frame" || k === "component" || k === "tokens";
 
 /**
  * Whether HTML can lay out differently once a preview's viewport is fitted to its content: fixed boxes, sticky
@@ -681,7 +681,7 @@ export class FileRoom extends DurableObject<Env> {
   // ---- writes ------------------------------------------------------------
 
   /** Applies ops atomically (all or nothing), then broadcasts the resulting state. */
-  async apply(fileId: string, origin: string, ops: Op[], by: Actor): Promise<void> {
+  async apply(fileId: string, origin: string, ops: Op[], by: Actor, reply?: AgentReply): Promise<void> {
     // Dependency traversal below needs inherited components too, including after hibernation.
     await this.libraryInfo();
     this.setMeta("fileId", fileId);
@@ -697,7 +697,19 @@ export class FileRoom extends DurableObject<Env> {
     const previousBrand = JSON.stringify(this.brand());
     const catalogChanged = ops.some((op) => op.t === "brand.set" || op.t === "page.put" || op.t === "page.del" || op.t === "node.del" || op.t === "node.put" && op.node.pageId !== undefined);
 
+    let answered: CommentDetail | undefined;
     this.ctx.storage.transactionSync(() => {
+      if (reply) {
+        const current = new Map(this.nodes(reply.targets.map(t => t.id)).map(n => [n.id, n]));
+        for (const { id, rev } of reply.targets) {
+          const node = current.get(id);
+          if (!node || node.rev !== rev || node.pageId !== reply.pageId || !isRendered(node.kind)) {
+            throw new Error("The selection changed. Try again with the current design.");
+          }
+        }
+        answered = this.commentStore.reply(reply.threadId, reply.summary, by, [], reply);
+        if (!ops.length) return;
+      }
       for (const op of ops) {
         switch (op.t) {
           case "page.put": {
@@ -774,6 +786,8 @@ export class FileRoom extends DurableObject<Env> {
       if (before) commentChanges = this.commentStore.reconcile(new Map(this.nodes().map((n) => [n.id, n])), new Set(this.pages().map((p) => p.id)), before);
     });
 
+    if (answered) this.publishComment(fileId, answered);
+    if (reply && !ops.length) return;
     const coverNodeId = this.meta("coverNodeId") || null;
     this.broadcast({
       type: "sync",

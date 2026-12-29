@@ -1,8 +1,13 @@
 # Connecting an agent
 
+For local design work, open **Chat** in a file and pick Codex CLI or Claude Code.
+The [design loop](../README.md#the-design-loop) works without an MCP connection.
+
+## External agents
+
 Agents use Sharpner's MCP endpoint to create files, arrange sections,
 write HTML, define tokens and components, and inspect rendered screenshots.
-Open **Connect an agent → Agent** in the workspace and copy the setup prompt
+Open **MCP setup → Agent** (on remote hosts, **Connect an agent → Agent**) in the workspace and copy the setup prompt
 into your coding agent. It identifies its own MCP host, configures the server
 and checks it with `get_app_state`. The app serves an
 [agent setup guide](../public/agent-setup.md) at `/agent-setup.md`.
@@ -105,10 +110,11 @@ See the [design-system reference](../worker/skills/sharpner/references/design-sy
 
 ## Addressing feedback
 
-Members press **C** or pick the comment tool beside the zoom controls, then click or tap a spot on the
-canvas to leave a comment.
-The comments button beside Share opens threads across the file, with
-separate open/resolved lists. Pins follow their designs through layout and page
+Locally, **C** opens Chat. **Pin a chat** starts a conversation at a spot on a design.
+**Chat history** lists the file's conversations, including earlier comments.
+A chat without a pin has `anchor.unpinned` set and no canvas position.
+On a remote host, **C** places a comment and **Comments** opens the file's threads.
+Both interfaces have separate open/resolved lists. Pins follow their designs through layout and page
 changes. Deleting a design leaves its feedback at its last position; deleting a
 page removes its threads. Comments and active-member identities are excluded
 from view links.
@@ -127,8 +133,9 @@ When the member asks to "fix the comments":
    `resolve_comment({ fileId, threadId, resolved: true })`. Ask for clarification
    in a reply when needed and leave that thread open.
 
-Comments do not automatically start agent work. A member must ask the agent to
-address them. Agent replies and resolutions retain their agent attribution;
+Sending a message in local Chat requests a turn from the selected agent.
+Reading a comment through MCP gives no permission to edit.
+Agent replies and resolutions retain their agent attribution, and
 resolving feedback preserves the conversation and does not itself edit a design.
 
 ## Agent experience feedback

@@ -96,7 +96,7 @@ export type Op =
 export type Actor = { id: string; name: string; avatar: string | null; agent?: boolean };
 
 /** Coordinates are relative to the node's computed bounds, or to the page when nodeId is null. */
-export type CommentAnchor = { pageId: string; nodeId: string | null; x: number; y: number };
+export type CommentAnchor = { pageId: string; nodeId: string | null; x: number; y: number; unpinned?: boolean };
 /** `mentions` are the workspace members the body tags as `@Name`; each was notified when the message was posted. */
 export type CommentMessage = { id: string; author: Actor; body: string; createdAt: number; mentions?: Actor[] };
 /** Lightweight pin/list metadata. firstMessage.body is an excerpt; fetch the thread for full messages. */
@@ -130,7 +130,7 @@ export type ComponentDef = { tag: string; html: string };
 export type DesignSystem = { tokens: string; components: ComponentDef[] };
 export type LibraryInfo = { fileId: string; name: string; design: DesignSystem; catalog?: DesignCatalog };
 
-/** Browsers only view and present. Canvas changes come from agents through MCP. */
+/** Browsers only view and present. Canvas changes come from agents through Chat or MCP. */
 export type ClientMsg =
   /** idleMs: how long ago the member last did something in this browser. */
   | { type: "presence"; presence: Presence; idleMs: number }

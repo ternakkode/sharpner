@@ -65,6 +65,8 @@ type Props = {
   onInteract?: (id: string | null) => void;
   commentMode?: boolean;
   /** Members switch between selecting and placing comments from the zoom notch's tools. Absent for link viewers. */
+  onChat?: () => void;
+  chatOpen?: boolean;
   onCommentMode?: (on: boolean) => void;
   activeCommentId?: string | null;
   commentFocus?: { id: string; request: number } | null;
@@ -73,7 +75,7 @@ type Props = {
   draftComment?: CommentAnchor | null;
 };
 
-export function Canvas({ room, fileId, pageId, selection, selectionFocus, onSelect, onMarqueeSelection, readOnly = false, hideComponents = false, interactionId, onInteract, commentMode = false, onCommentMode, activeCommentId, commentFocus, onPlaceComment, onOpenComment, draftComment }: Props) {
+export function Canvas({ room, fileId, pageId, selection, selectionFocus, onSelect, onMarqueeSelection, readOnly = false, hideComponents = false, interactionId, onInteract, commentMode = false, onChat, chatOpen, onCommentMode, activeCommentId, commentFocus, onPlaceComment, onOpenComment, draftComment }: Props) {
   useSyncExternalStore(room.subscribe, room.getVersion);
   // Phones keep the zoom level and Fit in the bottom-right notch; the tools and steps need more room.
   const narrow = useMediaQuery("(max-width: 700px)");
@@ -231,7 +233,7 @@ export function Canvas({ room, fileId, pageId, selection, selectionFocus, onSele
   useEffect(() => {
     const thread = commentFocus && room.comments.get(commentFocus.id);
     const anchor = draftComment ?? thread?.anchor;
-    if (!anchor || anchor.pageId !== pageId || !size.w) return;
+    if (!anchor || anchor.unpinned || anchor.pageId !== pageId || !size.w) return;
     const point = commentPoint(anchor, rects);
     const current = camRef.current;
     const z = clamp(current.z, 0.5, 2);
@@ -266,6 +268,16 @@ export function Canvas({ room, fileId, pageId, selection, selectionFocus, onSele
     cancelAnimationFrame(tween.current);
     fitTo(targets, 1, false);
   }, [selectionFocus, size.w, size.h, room.status, rects, fitTo]);
+
+  // The chat sheet can cover a selection without changing the saved camera.
+  // Fit on a viewport resize only, so panning while reading the chat stays free.
+  useEffect(() => {
+    if (!chatOpen || !size.w || !size.h || draftComment || commentFocus || !cameraReady) return;
+    const targets = selection.flatMap(id => rects.get(id) ?? []);
+    if (!targets.length && frames.length !== 1) return;
+    cancelAnimationFrame(tween.current);
+    fitTo(targets, 1, false);
+  }, [chatOpen, size.w, size.h]);
 
   const zoomAt = useCallback((sx: number, sy: number, factor: number, animate = false) => {
     const c = camRef.current;
@@ -642,7 +654,7 @@ export function Canvas({ room, fileId, pageId, selection, selectionFocus, onSele
             <span>{p.name}</span>
           </div>
         ))}
-        {!readOnly && [...room.comments.values()].filter((t) => t.anchor.pageId === pageId && (t.resolvedAt === null || t.id === activeCommentId) && !anchoredToHidden(t.anchor, rects, room)).map((thread) => {
+        {!readOnly && [...room.comments.values()].filter((t) => !t.anchor.unpinned && t.anchor.pageId === pageId && (t.resolvedAt === null || t.id === activeCommentId) && !anchoredToHidden(t.anchor, rects, room)).map((thread) => {
           const point = commentPoint(thread.anchor, rects);
           return <button key={thread.id} className={`comment-pin${thread.id === activeCommentId ? " active" : ""}${thread.resolvedAt ? " resolved" : ""}`}
             style={{ left: point.x, top: point.y }} aria-label={`Comment ${thread.number} by ${thread.firstMessage.author.name}: ${thread.firstMessage.body}`}
@@ -666,8 +678,8 @@ export function Canvas({ room, fileId, pageId, selection, selectionFocus, onSele
           <Empty className="flex-none fade-in"><EmptyHeader>
             <EmptyMedia variant="icon"><IconLayout aria-hidden /></EmptyMedia>
             <EmptyTitle>This page is empty</EmptyTitle>
-            <EmptyDescription>{readOnly ? "Designs appear here as soon as they’re added." : "Ask your agent to design something here."}</EmptyDescription>
-          </EmptyHeader></Empty>
+            <EmptyDescription>{readOnly ? "Designs appear here as soon as they’re added." : onChat ? "Describe your first frame in Chat." : "Ask your agent to design something here."}</EmptyDescription>
+          </EmptyHeader>{onChat && !chatOpen && <Button onPointerDown={(e) => e.stopPropagation()} onClick={onChat}>Open chat</Button>}</Empty>
         </div>
       )}
     </div>
@@ -686,7 +698,7 @@ export function Canvas({ room, fileId, pageId, selection, selectionFocus, onSele
         <Button variant="ghost" size="icon-lg" className="zoom-tool" aria-pressed={!commentMode} onClick={() => onCommentMode(false)} title="Select (Esc)" aria-label="Select">
           <IconPointer aria-hidden />
         </Button>
-        <Button variant="ghost" size="icon-lg" className="zoom-tool" aria-pressed={commentMode} onClick={() => onCommentMode(true)} title="Comment (C)" aria-label="Comment">
+        <Button variant="ghost" size="icon-lg" className="zoom-tool" aria-pressed={commentMode} onClick={() => onCommentMode(true)} title={onChat ? "Pin a chat" : "Comment (C)"} aria-label={onChat ? "Pin a chat" : "Comment"}>
           <IconMessageCircle aria-hidden />
         </Button>
       </span>}
