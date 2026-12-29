@@ -291,7 +291,7 @@ export function useChat(
         id,
         revision,
         explore: scope.explore,
-        stateScope: stateRetry(scope),
+        stateScope: scope.state && scope,
         element: scope.element,
         message: signal.aborted ? "Stopped." : (e as Error).message,
       });
@@ -322,10 +322,6 @@ export function useChat(
     run,
     stop: () => request.current?.abort(),
   };
-}
-
-function stateRetry(scope: Scope) {
-  return scope.state ? scope : undefined;
 }
 
 function showNotices(provider: Provider, result: ChatResult) {

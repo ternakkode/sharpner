@@ -291,14 +291,14 @@ async function readBody(req: IncomingMessage) {
 }
 
 function readRequest(req: IncomingMessage, json: string) {
+  const value = JSON.parse(json);
+
   if (req.url === "/api/agent/review") {
-    const review = reviewRequest.safeParse(JSON.parse(json));
+    const review = reviewRequest.safeParse(value);
     if (!review.success) throw new Error("Invalid frame review.");
 
     return { ...review.data, action: "review" as const };
   }
-
-  const value = JSON.parse(json);
 
   if (req.url === "/api/agent/layouts") {
     const input = layoutRequest.safeParse(value);
