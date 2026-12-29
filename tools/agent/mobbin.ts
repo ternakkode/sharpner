@@ -1,6 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import { z } from "zod";
-import { localFilePage, type ScreenLink } from "../../shared/references";
+import { localFilePage, maxLink, maxQuery, type ScreenLink } from "../../shared/references";
 
 const request = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("status"), fileId: z.uuid() }),
@@ -8,7 +8,7 @@ const request = z.discriminatedUnion("action", [
     action: z.literal("search"),
     fileId: z.uuid(),
     platform: z.enum(["web", "ios"]),
-    query: z.string().trim().min(1).max(500),
+    query: z.string().trim().min(1).max(maxQuery),
   }),
 ]);
 
@@ -17,7 +17,7 @@ const screen = z.object({
   app_name: z.string().trim().min(1).max(200),
   mobbin_url: z
     .string()
-    .max(2048)
+    .max(maxLink)
     .refine((value) => {
       if (!URL.canParse(value)) return false;
 

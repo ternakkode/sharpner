@@ -3,6 +3,8 @@ export const maxIncluded = 3;
 export const maxImageLength = 512 * 1024;
 export const maxImageSide = 1600;
 export const maxNotes = 1000;
+export const maxLink = 2048;
+export const maxQuery = 500;
 
 export type Reference = {
   id: string;
