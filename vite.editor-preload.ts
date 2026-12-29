@@ -13,6 +13,7 @@ export function editorPreload(): Plugin {
         if (!bundle) return [];
         const editor = Object.values(bundle).find((item) => item.type === "chunk" && item.facadeModuleId?.replace(/\\/g, "/").endsWith("/src/Editor.tsx"));
         if (!editor) return [];
+        const opening = Object.values(bundle).find((item) => item.type === "chunk" && item.facadeModuleId?.replace(/\\/g, "/").endsWith("/src/file-opening.ts"));
         const existing = new Set([...html.matchAll(/\b(?:src|href)\s*=\s*(["'])(.*?)\1/g)].map((match) => match[2]));
         const visited = new Set<string>();
         const urls: string[] = [];
@@ -28,6 +29,7 @@ export function editorPreload(): Plugin {
         visit(editor.fileName);
         if (!urls.length) return [];
         const script = String.raw`if (/^\/(?:f\/[\w-]+|s\/[A-Za-z0-9_-]{43})\/?$/.test(location.pathname)) {
+  ${opening ? `if (location.pathname.startsWith("/f/")) import(${JSON.stringify(base + opening.fileName).replace(/</g, "\\u003c")}).catch(() => {});` : ""}
   for (const href of ${JSON.stringify(urls).replace(/</g, "\\u003c")}) {
     const link = document.createElement("link");
     link.rel = "modulepreload"; link.crossOrigin = "anonymous"; link.href = href;

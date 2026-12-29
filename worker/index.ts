@@ -2,7 +2,7 @@ import { Hono, type Context } from "hono";
 import { guardHost, guardOrigin } from "./guard";
 import { MEMBER, WORKSPACE_ID } from "./member";
 import { serveAsset, servePreviewBatch } from "./assets";
-import { createFile, fileFor, newShareToken, room, sharedFile, workspaceFiles, workspaceFor } from "./data";
+import { createFile, fileDetailsFor, fileFor, newShareToken, room, sharedFile, workspaceFiles, workspaceFor } from "./data";
 import { localAgent } from "./local-agent";
 import { mcp } from "./mcp";
 import { hostToken } from "./render-host";
@@ -96,15 +96,10 @@ api.post("/workspaces/:id/files", async (c) => {
 });
 
 api.get("/files/:id", async (c) => {
-  const file = await fileFor(c.env, c.get("user").id, c.req.param("id"));
-  if (!file) return c.json({ error: "not found" }, 404);
-  const [workspace, others, share] = await Promise.all([
-    workspaceFor(c.env, c.get("user").id, file.workspace_id),
-    c.env.DB.prepare(`SELECT id, name FROM files WHERE workspace_id = ? AND id != ? ORDER BY name`).bind(file.workspace_id, file.id).all<{ id: string; name: string }>(),
-    c.env.DB.prepare(`SELECT share_token FROM files WHERE id = ?`).bind(file.id).first<{ share_token: string | null }>(),
-  ]);
-  // Other files in the workspace are the candidates for this file's library.
-  return c.json({ user: c.get("user"), file, workspace, files: others.results, shareToken: share?.share_token ?? null });
+  const user = c.get("user");
+  const details = await fileDetailsFor(c.env, user.id, c.req.param("id"));
+  if (!details) return c.json({ error: "not found" }, 404);
+  return c.json({ user, ...details });
 });
 
 api.patch("/files/:id", async (c) => {

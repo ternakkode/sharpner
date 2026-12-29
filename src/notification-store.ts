@@ -9,7 +9,8 @@ export type NotificationState = { notifications: MentionNotification[]; unread: 
 
 let state: NotificationState = { notifications: [], unread: 0, loaded: false };
 const listeners = new Set<() => void>();
-let timer: ReturnType<typeof setInterval> | null = null;
+let timer: ReturnType<typeof setTimeout> | null = null;
+let nextPoll = 0;
 let inflight: Promise<void> | null = null;
 
 const set = (next: NotificationState) => { state = next; for (const listener of listeners) listener(); };
@@ -23,20 +24,36 @@ export function refreshNotifications() {
   return inflight;
 }
 
-const onVisible = () => { if (!document.hidden) void refreshNotifications(); };
+// The home and editor bells share one poll deadline across route changes.
+// Stop the timer entirely while the tab is hidden. Returning refreshes at once.
+function poll() {
+  if (timer !== null) clearTimeout(timer);
+  timer = null;
+  if (!listeners.size || document.hidden) return;
+  const now = Date.now();
+  if (now >= nextPoll) {
+    nextPoll = now + POLL_MS;
+    void refreshNotifications();
+  }
+  timer = setTimeout(poll, nextPoll - now);
+}
+
+function onVisible() {
+  nextPoll = 0;
+  poll();
+}
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
   if (listeners.size === 1) {
-    void refreshNotifications();
-    timer = setInterval(onVisible, POLL_MS);
+    poll();
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onVisible);
   }
   return () => {
     listeners.delete(listener);
     if (listeners.size) return;
-    if (timer) clearInterval(timer);
+    if (timer !== null) clearTimeout(timer);
     timer = null;
     document.removeEventListener("visibilitychange", onVisible);
     window.removeEventListener("focus", onVisible);

@@ -153,6 +153,22 @@ describe("cached canvas layout", () => {
     expect(geometry.rects.get("screen")).toEqual({ x: 0, y: 0, w: 400, h: 600 });
   });
 
+  it("keeps the active layout through edits elsewhere and refreshes both pages on a move", () => {
+    const socket = start([node("local"), node("remote", { pageId: "page_two", height: null })]);
+    const layout = new CanvasLayout(room), active = layout.page("page_one");
+    synced(socket, "remote", { width: 520 });
+    room.setHeight("remote", 740);
+    expect(layout.page("page_one")).toBe(active);
+    expect(room.pageNodes("page_two")).toHaveLength(1);
+
+    synced(socket, "remote", { pageId: "page_one" });
+    expect(layout.page("page_one").rects.get("remote")).toMatchObject({ w: 520, h: 740 });
+    expect(room.pageNodes("page_two")).toEqual([]);
+    synced(socket, "remote", { pageId: "page_two" });
+    expect(layout.page("page_one").rects.has("remote")).toBe(false);
+    expect(layout.page("page_two").rects.has("remote")).toBe(true);
+  });
+
   it("refreshes geometry after an agent reorders, resizes, deletes and creates designs", () => {
     const socket = start([node("screen", { order: 1 })]);
     const layout = new CanvasLayout(room), before = layout.page("page_one");
@@ -249,11 +265,30 @@ describe("cached canvas layout", () => {
     expect(layout.navigation("page_one", viewport)).toBe(deleted);
   });
 
-  it("retains only the current page snapshot and refreshes page membership on reconnect", () => {
+  it("preserves file order through moves and keeps page search warm on preview changes", () => {
+    const socket = start([node("early"), node("middle", { pageId: "page_two" }), node("last"), node("section", { kind: "section" })]);
+    const initial = room.pageListRevision;
+    synced(socket, "middle", { thumbHi: "/fresh.webp" });
+    synced(socket, "early", { name: "Screen edited" });
+    expect(room.pageListRevision).toBe(initial);
+    synced(socket, "early", { pageId: "page_two" });
+    expect(room.pageNodes("page_two").map((n) => n.id)).toEqual(["early", "middle"]);
+    expect(room.pageListRevision).toBeGreaterThan(initial);
+    synced(socket, "early", { pageId: "page_one" });
+    expect(room.pageNodes("page_one").map((n) => n.id)).toEqual(["early", "last", "section"]);
+    const moved = room.pageListRevision;
+    synced(socket, "section", { name: "New section name" });
+    expect(room.pageListRevision).toBeGreaterThan(moved);
+    socket.receive({ type: "sync", nodeDels: ["early"], by: null });
+    synced(socket, "early", { pageId: "page_one" });
+    expect(room.pageNodes("page_one").map((n) => n.id)).toEqual(["last", "section", "early"]);
+  });
+
+  it("reuses recent page geometry and refreshes page membership on reconnect", () => {
     const frame = node("screen"), socket = start([frame, node("other", { pageId: "page_two" })]), layout = new CanvasLayout(room);
     const first = layout.page("page_one");
     expect(layout.page("page_two").frames.map((n) => n.id)).toEqual(["other"]);
-    expect(layout.page("page_one")).not.toBe(first);
+    expect(layout.page("page_one")).toBe(first);
     socket.receive({ type: "sync", nodes: [{ ...frame, pageId: "page_two" }], by: null });
     expect(layout.page("page_one").frames).toEqual([]);
     start([node("replacement", { x: -500 })]);
@@ -324,6 +359,18 @@ describe("live comments and people", () => {
 });
 
 describe("canvas source working set", () => {
+  it("requests only the visible screen's definitions before the next paint", async () => {
+    const socket = start([node("screen"), node("other"),
+      node("card", { kind: "component", name: "Card" }), node("unused", { kind: "component", name: "Unused" })]);
+    room.needSources(["screen", "other"]); await tick();
+    room.needSources(["screen"]); await tick();
+    supply(socket, "other", "<x-unused/>");
+    supply(socket, "screen", "<x-card/>"); await tick();
+    expect(sourceIds(socket)).toEqual(["screen", "other", "card"]);
+    room.needComponents("screen", ["card"]); await tick();
+    expect(sourceIds(socket)).toEqual(["screen", "other", "card"]);
+  });
+
   it("reuses matching cached revisions on reconnect without retransferring visited screens", async () => {
     const nodes = [node("first"), node("second", { pageId: "page_two" })];
     const socket = start(nodes);
@@ -406,9 +453,12 @@ describe("canvas source working set", () => {
   it("bounds visited screen HTML while preserving visible nodes and design definitions", async () => {
     const frames = Array.from({ length: 180 }, (_, index) => node(`screen_${index}`));
     const socket = start([...frames, node("tokens", { kind: "tokens" }), node("button", { kind: "component", name: "Button/Primary" })]);
-    await tick(); supply(socket, "tokens", "@theme { --color-primary: green; }"); supply(socket, "button", "<button>Continue</button>");
+    await tick(); supply(socket, "tokens", "@theme { --color-primary: green; }");
     for (const frame of frames) {
-      room.needSources([frame.id]); await tick(); supply(socket, frame.id);
+      room.needSources([frame.id]); await tick(); supply(socket, frame.id, "<x-button-primary/>");
+      room.needComponents(frame.id, ["button"]);
+      if (frame === frames[0]) { await tick(); supply(socket, "button", "<button>Continue</button>"); }
+      room.needComponents(frame.id, []);
     }
     const cachedFrames = [...room.sources.keys()].filter((id) => id.startsWith("screen_"));
     expect(cachedFrames.length).toBeLessThanOrEqual(128);
@@ -432,6 +482,7 @@ describe("canvas source working set", () => {
   it("limits outstanding source work and advances as responses arrive", async () => {
     const definitions = Array.from({ length: 40 }, (_, index) => node(`component_${index}`, { kind: "component", name: `Item/${index}` }));
     const socket = start(definitions);
+    room.needSources(definitions.map((node) => node.id));
     await tick();
     expect(sourceIds(socket)).toHaveLength(16);
     expect(socket.sent.filter((message) => message.type === "source").every((message) => message.ids.length <= 8)).toBe(true);

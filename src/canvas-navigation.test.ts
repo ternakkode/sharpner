@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canvasNavigation, MAX_CANVAS_ZOOM } from "./canvas-navigation";
+import { canvasNavigation, MAX_CANVAS_ZOOM, sceneTransform } from "./canvas-navigation";
 import { applyTouch } from "./touch-gestures";
 import { LABEL_ROOM } from "./canvas-labels";
 import type { Camera } from "./canvas-render-plan";
@@ -154,5 +154,32 @@ describe("bounded preview navigation", () => {
       expect(Object.values(recovered).every(Number.isFinite)).toBe(true);
       expect(recovered.z).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("camera motion between paints", () => {
+  const size = { w: 1000, h: 800 }, pad = 80;
+  const painted = { x: -2200, y: 120, z: 0.6 };
+
+  it("keeps every world point aligned through a combined pan and pinch", () => {
+    const next = { x: -2475, y: 110, z: 0.66 };
+    const delta = sceneTransform(painted, next, size, pad)!;
+    for (const point of [0, 100, 2000, 4100]) {
+      const project = (origin: number) => (point * painted.z + origin + pad) * delta.scale - pad;
+      expect(project(painted.x) + delta.x).toBeCloseTo(point * next.z + next.x);
+      expect(project(painted.y) + delta.y).toBeCloseTo(point * next.z + next.y);
+    }
+  });
+
+  it("requests a repaint before exposing any unpainted edge or stretching too far", () => {
+    for (const direction of [-1, 1]) {
+      for (const axis of ["x", "y"] as const) {
+        expect(sceneTransform(painted, { ...painted, [axis]: painted[axis] + direction * pad }, size, pad)).toBeTruthy();
+        expect(sceneTransform(painted, { ...painted, [axis]: painted[axis] + direction * (pad + 1) }, size, pad)).toBeNull();
+      }
+    }
+    const zero = { x: 0, y: 0, z: 1 };
+    expect(sceneTransform(zero, { ...zero, z: 0.9 }, size, pad)).toBeNull();
+    expect(sceneTransform(zero, { ...zero, z: 1.25 }, size, pad)).toBeNull();
   });
 });

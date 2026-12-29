@@ -1,17 +1,30 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AUTO_GAP, layoutHeight, layoutRects, SECTION_PAD } from "../shared/layout";
 import { componentTag, emptyBrand, type CanvasNode, type Op, type Page } from "../shared/types";
 
 const mocks = vi.hoisted(() => ({ fileFor: vi.fn(), apply: vi.fn(), outline: vi.fn(), instances: vi.fn(), dependents: vi.fn(), brand: vi.fn(), catalog: vi.fn(), library: vi.fn() }));
 vi.mock("./member", () => ({ MEMBER: { id: "alice", login: "alice", name: "Alice", avatar_url: null } }));
 vi.mock("./data", async (original) => ({ ...await original<typeof import("./data")>(), fileFor: mocks.fileFor,
   room: (_env: Env, id: string) => {
-    const outline = async () => (await mocks.outline(id)) as (Page & { nodes: CanvasNode[] })[];
+    const outline = async (pageId?: string) =>
+      ((await mocks.outline(id)) as (Page & { nodes: CanvasNode[] })[]).filter((page) => !pageId || page.id === pageId);
+    const nodes = async (ids?: string[]) => {
+      const all = (await outline()).flatMap((page) => page.nodes);
+      return ids ? all.filter((node) => ids.includes(node.id)) : all;
+    };
     return {
       brand: async () => mocks.brand(id), catalog: async () => mocks.catalog(id),
       apply: mocks.apply, outline, peers: async () => [], instances: () => mocks.instances(id),
       cover: async () => ({ nodeId: null, url: null }), approvals: async () => [],
       pages: async () => (await outline()).map(({ nodes: _nodes, ...page }) => page),
-      nodes: async () => (await outline()).flatMap((p) => p.nodes),
+      nodes, agentActivity: async () => {},
+      node: async (id: string) => {
+        const [node] = await nodes([id]);
+        return node ? { ...node, source: `<main>${node.name}</main>` } : null;
+      },
+      nodeLayout: async () => ({
+        rects: layoutRects(await nodes(), layoutHeight), approvals: [],
+      }),
       designSystem: async () => ({ tokens: "", components: [], library: mocks.library() }),
       ownDesignSystem: async () => ({ tokens: "", components: (await outline()).flatMap((p) => p.nodes).filter((n) => n.kind === "component").map((n) => ({ tag: componentTag(n.name), html: "" })) }),
     };
@@ -99,6 +112,44 @@ describe("page and section descriptions for agents", () => {
     expect((await call("get_file", { fileId: "file" })).value.pages).toHaveLength(2);
   });
 
+  it("reads nodes in request order with bounds from their own pages and sections", async () => {
+    mocks.outline.mockResolvedValue([outline[0]!, { ...outline[1]!, nodes: [
+      node("flow", { pageId: "screens", kind: "section" }),
+      node("intro", { pageId: "screens", parentId: "flow" }),
+      node("home", { pageId: "screens", parentId: "flow", x: 9000, y: 9000 }),
+    ] }]);
+    const { value } = await call("read_nodes", { fileId: "file", nodeIds: ["home", "missing", "sheet", "home"] });
+    const home = {
+      id: "home", pageId: "screens", sectionId: "flow", source: "<main>home</main>",
+      x: SECTION_PAD + 400 + AUTO_GAP, y: SECTION_PAD, width: 400, height: 600, heightMode: "fixed",
+    };
+    expect(value).toMatchObject([
+      home,
+      { id: "missing", error: "not found" },
+      { id: "sheet", pageId: "ds", sectionId: "tokens", x: SECTION_PAD, y: SECTION_PAD, source: "<main>sheet</main>" },
+      home,
+    ]);
+  });
+
+  it("places created frames on their section's page and returns the persisted bounds", async () => {
+    const pages = [outline[0]!, { ...outline[1]!, nodes: [
+      node("flow", { pageId: "screens", kind: "section" }),
+      node("intro", { pageId: "screens", parentId: "flow" }),
+    ] }];
+    mocks.outline.mockResolvedValue(pages);
+    mocks.apply.mockImplementationOnce(async (_file, _origin, ops: Op[]) => {
+      const created = ops.flatMap((op) => op.t === "node.put" ? [node(op.id, { ...op.node, examples: op.node.examples ?? undefined })] : []);
+      mocks.outline.mockResolvedValue(pages.map((page) => ({ ...page, nodes: [...page.nodes, ...created.filter((node) => node.pageId === page.id)] })));
+    });
+
+    const { value } = await call("create_nodes", { fileId: "file", pageId: "ds", sectionId: "flow",
+      nodes: [{ name: "Home", source: "<main>Home</main>", width: 390, height: 500 }] });
+    expect(value).toMatchObject({ pageId: "screens", nodes: [{
+      name: "Home", x: SECTION_PAD + 400 + AUTO_GAP, y: SECTION_PAD, width: 390, height: 500, heightMode: "fixed",
+    }] });
+    expect(applied()).toMatchObject([{ t: "node.put", node: { pageId: "screens", parentId: "flow" } }]);
+  });
+
   it("writes descriptions when creating pages and sections", async () => {
     await call("create_page", { fileId: "file", name: "Flows", description: "Onboarding and checkout flows." });
     await call("create_section", { fileId: "file", pageId: "screens", name: "Onboarding", description: "Sign-up to first market." });
@@ -165,6 +216,15 @@ describe("moving nodes between pages", () => {
       { t: "node.put", id: "tokens", node: { pageId: "screens", parentId: null } },
       { t: "node.put", id: "field", node: { pageId: "screens", parentId: null } },
     ]);
+  });
+
+  it("rejects a batch with missing nodes before writing any update", async () => {
+    const result = await call("update_nodes", { fileId: "file", updates: [
+      { nodeId: "absent", order: 1 }, { nodeId: "home", name: "Changed" }, { nodeId: "missing", order: 2 },
+    ] });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain("Nodes not found: absent, missing");
+    expect(applied()).toEqual([]);
   });
 });
 

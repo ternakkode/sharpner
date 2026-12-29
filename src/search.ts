@@ -17,8 +17,28 @@ const matchesAll = (words: string[], haystack: string) => words.every((w) => hay
 export function fileMatches(file: FileSummary, query: string, names: ReadonlyMap<string, string>) {
   const words = terms(query);
   if (!words.length) return true;
+  return matchesAll(words, fileText(file, names));
+}
+
+export function createFileSearch(names: ReadonlyMap<string, string>) {
+  const index = new WeakMap<FileSummary, string>();
+  return (files: readonly FileSummary[], query: string) => {
+    const words = terms(query);
+    if (!words.length) return files;
+    return files.filter((file) => {
+      let text = index.get(file);
+      if (text === undefined) {
+        text = fileText(file, names);
+        index.set(file, text);
+      }
+      return matchesAll(words, text);
+    });
+  };
+}
+
+function fileText(file: FileSummary, names: ReadonlyMap<string, string>) {
   const library = file.library_id ? names.get(file.library_id) ?? "" : "";
-  return matchesAll(words, fold(`${file.name}\n${library}`));
+  return fold(`${file.name}\n${library}`);
 }
 
 /** A page that matches a pages search, and the names of its sections that match on their own. */
@@ -30,13 +50,29 @@ export type PageMatch = { page: Page; sections: string[] };
  * An empty query matches every page, with no sections listed.
  */
 export function searchPages(pages: readonly Page[], query: string, nodesOf: (pageId: string) => readonly CanvasNode[]): PageMatch[] {
-  const words = terms(query);
-  if (!words.length) return pages.map((page) => ({ page, sections: [] }));
-  const out: PageMatch[] = [];
-  for (const page of pages) {
-    const own = matchesAll(words, fold(`${page.name}\n${page.description ?? ""}`));
-    const sections = nodesOf(page.id).filter((n) => n.kind === "section" && matchesAll(words, fold(n.name))).map((n) => n.name);
-    if (own || sections.length) out.push({ page, sections });
-  }
-  return out;
+  return createPageSearch(pages, (id) => nodesOf(id)
+    .filter((node) => node.kind === "section").map((node) => node.name))(query);
+}
+
+export function createPageSearch(pages: readonly Page[], sectionsOf: (id: string) => readonly string[] | undefined) {
+  let allPages: PageMatch[] | undefined;
+  let index: { page: Page; text: string; sections: { name: string; text: string }[] }[] | undefined;
+  return (query: string): PageMatch[] => {
+    const words = terms(query);
+    if (!words.length) return allPages ??= pages.map((page) => ({ page, sections: [] }));
+    index ??= pages.map((page) => ({
+      page,
+      text: fold(`${page.name}\n${page.description ?? ""}`),
+      sections: sectionsOf(page.id)?.map((name) => ({ name, text: fold(name) })) ?? [],
+    }));
+    const out: PageMatch[] = [];
+    for (const { page, text, sections } of index) {
+      let matchingSections: string[] | undefined;
+      for (const section of sections) {
+        if (matchesAll(words, section.text)) (matchingSections ??= []).push(section.name);
+      }
+      if (matchingSections || matchesAll(words, text)) out.push({ page, sections: matchingSections ?? [] });
+    }
+    return out;
+  };
 }
